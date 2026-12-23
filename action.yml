@@ -17,8 +17,8 @@ inputs:
     description: Optional fixed RFC 3339 timestamp
     default: ""
   build-from-source:
-    description: Build the pinned action source with Cargo (required before the first release)
-    default: "true"
+    description: Build the action source with Cargo instead of downloading the pinned release
+    default: "false"
 outputs:
   file:
     description: Absolute path of the SBOM or quality report in the runner temporary directory
@@ -37,8 +37,14 @@ runs:
         FIXED_DATE: ${{ inputs.timestamp }}
         BUILD: ${{ inputs.build-from-source }}
         BOMLOOM_VERSION: v0.1.0
-        # Populate only after verifying the release attestations. No floating downloads.
-        BOMLOOM_PINNED_SUMS: ""
+        # Checksums of v0.1.0, verified against its attestations. No floating downloads.
+        BOMLOOM_PINNED_SUMS: |
+          6f52d0fe04bc3eaf1c23227f349144d9c43d379b40c0b275fa7a9c9697c131be  bomloom-aarch64-apple-darwin.tar.gz
+          150868f2445ba3c930e6969c921e9e626991648b3c33799a241232faaf20395c  bomloom-aarch64-unknown-linux-musl.tar.gz
+          cfeacd6f79ee781c94ee3555a8e8abc736720d550e672aa710b8c82e36171a6e  bomloom-x86_64-apple-darwin.tar.gz
+          cc619550114eb93c5efc14c10243d6b4eb5edcaf79eb053ec662aa4e83f711ea  bomloom-x86_64-unknown-linux-musl.tar.gz
+          7b2a0764127656e6d9a2d123500856ac94a2ad3349a45a76e5dd895872c804d9  bomloom-x86_64-pc-windows-msvc.zip
+          721289fcde04233279871b34036e050f90b19c1f565525ca75b35edd47f5ee89  bomloom-release.cdx.json
       run: |
         set -euo pipefail
         work=$(mktemp -d "$RUNNER_TEMP/bomloom.XXXXXXXX")

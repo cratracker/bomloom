@@ -39,6 +39,7 @@ jobs:
         uses: ./
         with:
           mode: generate
+          build-from-source: 'true'
           path: Cargo.lock
       - name: Check release inventory
         uses: ./

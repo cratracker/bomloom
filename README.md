@@ -19,7 +19,7 @@ cargo install --locked --path .
 bomloom --version
 ```
 
-After a release is published, the installers in the checkout select Linux or macOS on x86_64 or arm64, or Windows x86_64. Run `sh install.sh` or `.\install.ps1` in PowerShell. Add `$HOME/.local/bin` to PATH. Set `BOMLOOM_VERSION` to a tag and `BOMLOOM_INSTALL_DIR` to change the destination. The installers verify the release archive against SHA256SUMS before installing. To verify provenance separately, use `gh attestation verify ARCHIVE --repo cratracker/bomloom --signer-workflow cratracker/bomloom/.github/workflows/release.yml`.
+The installers in the checkout select Linux or macOS on x86_64 or arm64, or Windows x86_64. Run `sh install.sh` or `.\install.ps1` in PowerShell. Add `$HOME/.local/bin` to PATH. Set `BOMLOOM_VERSION` to a tag and `BOMLOOM_INSTALL_DIR` to change the destination. The installers verify the release archive against SHA256SUMS before installing. To verify provenance separately, use `gh attestation verify ARCHIVE --repo cratracker/bomloom --signer-workflow cratracker/bomloom/.github/workflows/release.yml`.
 
 A terminal session shows a short introduction on stderr.
 
@@ -127,7 +127,7 @@ Successful responses can be cached for 24 hours in `~/.bomloom-cache`. On Unix t
 
 ## GitHub Action
 
-Pin the published action to a reviewed full commit SHA. Replace both placeholders below. The source build uses the pinned toolchain and Cargo.lock in an isolated temporary directory. Cargo runs with a clean environment containing PATH, HOME, RUSTUP_HOME and a fresh CARGO_HOME, plus required system and temporary paths on Windows. Dependency builds still run with the runner account’s file and network access. Setup can download dependencies and use runner minutes. Analysis is offline. The prebuilt installer path stays disabled until verified archive checksums are committed.
+Pin the action to a reviewed full commit SHA and replace both placeholders below. By default it downloads the v0.1.0 release archive and checks it against the checksums committed in action.yml. Set `build-from-source: 'true'` to build with the pinned toolchain and Cargo.lock in an isolated temporary directory. That build runs with a clean environment, but dependency build scripts still have the runner account's file and network access. Analysis is offline.
 
 ```yaml
 permissions:
