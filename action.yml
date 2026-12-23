@@ -1,0 +1,109 @@
+name: Bomloom
+description: Generate, check or repair an SBOM locally
+inputs:
+  mode:
+    description: generate, check or doctor (offline only)
+    default: generate
+  path:
+    description: Project path for generate or JSON file for check and doctor
+    default: "."
+  format:
+    description: cyclonedx or spdx for generate, markdown, terminal or json for check
+    default: ""
+  fail-below:
+    description: Minimum quality score for check
+    default: "0"
+  timestamp:
+    description: Optional fixed RFC 3339 timestamp
+    default: ""
+  build-from-source:
+    description: Build the pinned action source with Cargo (required before the first release)
+    default: "true"
+outputs:
+  file:
+    description: Absolute path of the SBOM or quality report in the runner temporary directory
+    value: ${{ steps.run.outputs.file }}
+runs:
+  using: composite
+  steps:
+    - name: Run Bomloom
+      id: run
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        INPUT_PATH: ${{ inputs.path }}
+        FORMAT: ${{ inputs.format }}
+        MIN_SCORE: ${{ inputs.fail-below }}
+        FIXED_DATE: ${{ inputs.timestamp }}
+        BUILD: ${{ inputs.build-from-source }}
+        BOMLOOM_VERSION: v0.1.0
+        # Populate only after verifying the release attestations. No floating downloads.
+        BOMLOOM_PINNED_SUMS: ""
+      run: |
+        set -euo pipefail
+        work=$(mktemp -d "$RUNNER_TEMP/bomloom.XXXXXXXX")
+        case "$BUILD" in
+          true)
+            (
+              workspace=$(cd "$GITHUB_WORKSPACE" && pwd -P)
+              cd "$work"
+              shopt -s nocasematch
+              case "$(pwd -P)/" in
+                "$workspace/"*) echo 'RUNNER_TEMP must be outside the workspace' >&2; exit 2 ;;
+              esac
+              cp -R "$GITHUB_ACTION_PATH"/{Cargo.toml,Cargo.lock,rust-toolchain.toml,src,schemas} .
+              export CARGO_HOME="$work/cargo-home"
+              if [[ "$RUNNER_OS" == Windows ]]; then CARGO_HOME=$(cygpath -aw "$CARGO_HOME"); fi
+              # Do not expose workflow tokens, inputs or Cargo overrides to build scripts.
+              build_env=("PATH=$PATH" "HOME=$HOME" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=$CARGO_HOME")
+              if [[ "$RUNNER_OS" == Windows ]]; then
+                build_env+=("SYSTEMROOT=$SYSTEMROOT" "USERPROFILE=$USERPROFILE" "TEMP=$TEMP" "TMP=$TMP")
+              fi
+              env -i "${build_env[@]}" cargo build --locked --release --bin bomloom --target-dir "$work/build"
+            )
+            bin="$work/build/release/bomloom"
+            ;;
+          false)
+            [[ -n "$BOMLOOM_PINNED_SUMS" ]] || { echo 'No release pinned, use build-from-source' >&2; exit 2; }
+            unset BOMLOOM_TEST_BASE_URL
+            export BOMLOOM_INSTALL_DIR="$work/bin"
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              BOMLOOM_INSTALL_DIR=$(cygpath -aw "$BOMLOOM_INSTALL_DIR")
+              pwsh -NoProfile -File "$GITHUB_ACTION_PATH/install.ps1"
+            else
+              sh "$GITHUB_ACTION_PATH/install.sh"
+            fi
+            bin="$work/bin/bomloom"
+            ;;
+          *) exit 2 ;;
+        esac
+        if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
+        args=("$MODE" --quiet)
+        result=0
+        output="$work/sbom.json"
+        case "$MODE" in
+          generate) args+=(--format "${FORMAT:-cyclonedx}") ;;
+          check)
+            FORMAT=${FORMAT:-markdown}
+            case "$FORMAT" in
+              markdown) output="$work/quality.md" ;;
+              json) output="$work/quality.json" ;;
+              terminal) output="$work/quality.txt" ;;
+              *) exit 2 ;;
+            esac
+            args+=(--format "$FORMAT" --fail-below "$MIN_SCORE")
+            ;;
+          doctor) ;;
+          *) exit 2 ;;
+        esac
+        if [[ -n "$FIXED_DATE" && "$MODE" != check ]]; then args+=(--timestamp "$FIXED_DATE"); fi
+        "$bin" "${args[@]}" -o "$output" -- "$INPUT_PATH" || result=$?
+        if [[ "$result" -lt 2 ]]; then
+          printf 'file=%s\n' "$output" >> "$GITHUB_OUTPUT"
+          if [[ "$MODE" == check && "$FORMAT" == markdown ]]; then
+            cat "$output" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '[SBOM guide](https://cratracker.com/cra/sbom?ref=bomloom)' >> "$GITHUB_STEP_SUMMARY"
+          fi
+        fi
+        exit "$result"

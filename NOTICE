@@ -1,0 +1,24 @@
+Bomloom
+Copyright 2026 CRA Tracker contributors
+
+Bomloom is licensed under Apache-2.0. The bounded YAML reader, input
+handling, installers, local installer tests and workflow patterns adapt
+the Apache-2.0 CRA Tracker scanner by CRA Tracker contributors.
+See DEPENDENCIES.md for the Cargo dependency inventory and
+THIRD_PARTY_NOTICES.txt for licence texts and copyright notices.
+
+Bundled standards data (unchanged):
+CycloneDX 1.6 JSON Schema and its SPDX identifier and JSON Signature Format
+schemas, from the CycloneDX project, Apache-2.0.
+https://cyclonedx.org/schema/bom-1.6.schema.json
+https://cyclonedx.org/schema/spdx.schema.json
+https://cyclonedx.org/schema/jsf-0.82.schema.json
+JSON Signature Format by Anders Rundgren, OpenKeyStore project.
+SPDX licence list data by the SPDX Workgroup (CC0-1.0).
+SPDX Specification 2.3 JSON Schema by the SPDX Workgroup, SPDX project.
+https://github.com/spdx/spdx-spec/blob/v2.3/schemas/spdx-schema.json
+https://github.com/spdx/spdx-spec/blob/v2.3/LICENSE
+https://creativecommons.org/licenses/by/3.0/
+
+Online metadata is not bundled. Consult the data sources and attribution
+section of the README before distributing enriched output.

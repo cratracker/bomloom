@@ -1,0 +1,59 @@
+{
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "creationInfo": {
+    "created": "2026-12-23T00:00:00Z",
+    "creators": [
+      "Tool: bomloom-0.1.0"
+    ]
+  },
+  "dataLicense": "CC0-1.0",
+  "documentDescribes": [
+    "SPDXRef-0"
+  ],
+  "documentNamespace": "https://spdx.org/spdxdocs/bomloom-389e7830d6b3a1331ba2d4f1900f480a434a502bde2be43a63a156b1a9be5fb7",
+  "name": "loom",
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-0",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "name": "loom",
+      "versionInfo": "1"
+    },
+    {
+      "SPDXID": "SPDXRef-1",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "comment": "bomloom:scope=dev",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:npm/%40ex/a@2",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "MIT",
+      "name": "@ex/a",
+      "versionInfo": "2"
+    }
+  ],
+  "relationships": [
+    {
+      "relatedSpdxElement": "SPDXRef-1",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-0"
+    }
+  ],
+  "spdxVersion": "SPDX-2.3"
+}

@@ -1,0 +1,58 @@
+{
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "SPDXRef-1",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ],
+      "name": "@ex/a",
+      "properties": [
+        {
+          "name": "bomloom:scope",
+          "value": "dev"
+        }
+      ],
+      "purl": "pkg:npm/%40ex/a@2",
+      "scope": "excluded",
+      "type": "library",
+      "version": "2"
+    }
+  ],
+  "dependencies": [
+    {
+      "dependsOn": [
+        "SPDXRef-1"
+      ],
+      "ref": "SPDXRef-0"
+    }
+  ],
+  "metadata": {
+    "component": {
+      "bom-ref": "SPDXRef-0",
+      "name": "loom",
+      "type": "application",
+      "version": "1"
+    },
+    "timestamp": "2026-12-23T00:00:00Z",
+    "tools": {
+      "components": [
+        {
+          "name": "bomloom",
+          "type": "application",
+          "version": "0.1.0"
+        }
+      ]
+    }
+  },
+  "specVersion": "1.6",
+  "version": 1
+}
