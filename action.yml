@@ -55,11 +55,22 @@ runs:
               export CARGO_HOME="$work/cargo-home"
               if [[ "$RUNNER_OS" == Windows ]]; then CARGO_HOME=$(cygpath -aw "$CARGO_HOME"); fi
               # Do not expose workflow tokens, inputs or Cargo overrides to build scripts.
-              build_env=("PATH=$PATH" "HOME=$HOME" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=$CARGO_HOME")
+              build_path=$PATH
+              build_env=("HOME=$HOME" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=$CARGO_HOME")
               if [[ "$RUNNER_OS" == Windows ]]; then
                 build_env+=("SYSTEMROOT=$SYSTEMROOT" "USERPROFILE=$USERPROFILE" "TEMP=$TEMP" "TMP=$TMP")
+                # Visual Studio setup discovery and the vswhere.exe fallback need these roots.
+                pf86=$(printenv 'ProgramFiles(x86)' || printenv 'PROGRAMFILES(X86)')
+                build_env+=("ProgramFiles(x86)=$pf86" "ProgramFiles=${ProgramFiles:-$PROGRAMFILES}" "ProgramData=${ProgramData:-$PROGRAMDATA}")
+                # Git Bash exposes GNU link.exe under multiple PATH aliases. MSVC ships link alongside cl.
+                IFS=: read -r -a dirs <<< "$PATH"
+                build_path=
+                for dir in "${dirs[@]}"; do
+                  [[ -z "$dir" || ( -f "$dir/link.exe" && ! -f "$dir/cl.exe" ) ]] && continue
+                  build_path+="${build_path:+:}$dir"
+                done
               fi
-              env -i "${build_env[@]}" cargo build --locked --release --bin bomloom --target-dir "$work/build"
+              env -i "PATH=$build_path" "${build_env[@]}" cargo build --locked --release --bin bomloom --target-dir "$work/build"
             )
             bin="$work/build/release/bomloom"
             ;;
