@@ -50,7 +50,7 @@ fn generate() -> (String, String) {
         assert!(packages.insert(pair, p).is_none());
     }
     let mut inventory = String::from(
-        "# Dependency licences\n\nCargo metadata for all locked targets, including build dependencies.\n\n| Crate | Version | Licence |\n|---|---|---|\n",
+        "# Dependency licences\n\nCargo metadata for all locked targets, including build dependencies.\n\nOptional online service: [Google Open Source Insights](https://docs.deps.dev/api/v3alpha/#getversionbatch), `POST https://api.deps.dev/v3alpha/versionbatch` for package metadata. See [terms and attribution](README.md#optional-enrichment-and-data-sources). No service responses are bundled.\n\n| Crate | Version | Licence |\n|---|---|---|\n",
     );
     let mut groups = BTreeMap::<String, Vec<String>>::new();
     groups.insert(

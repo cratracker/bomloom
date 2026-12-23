@@ -4,6 +4,7 @@ mod doctor;
 mod exclude;
 mod generate;
 mod online;
+mod privacy;
 mod render;
 mod yaml;
 use serde_json::{Map, Value, json};
@@ -221,7 +222,9 @@ fn run() -> Result<i32> {
             let input = parse(&read(&a.path, MAX)?)?;
             let old = a.dry.then(|| input.clone());
             let fixed = doctor::repair(input, &a)?;
-            if let Some(old) = old {
+            if let Some(mut old) = old {
+                // A removal in the diff must never print the old secret.
+                privacy::scrub(&mut old, true);
                 preview(&old, &fixed, "", &mut std::io::stdout().lock())?;
             }
             fixed

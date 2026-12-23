@@ -1,6 +1,6 @@
 use super::*;
 const GROUPS: [&str; 3] = ["dependencies", "devDependencies", "optionalDependencies"];
-fn split(key: &str) -> Result<(&str, &str)> {
+pub(super) fn split(key: &str) -> Result<(&str, &str)> {
     let i = key
         .char_indices()
         .skip(1)
@@ -72,7 +72,11 @@ pub(super) fn npm(p: &mut Project, v: &Value) -> Result<()> {
         } else {
             text(&e["name"])
         };
-        let url = p.add("npm", n, text(&e["version"]), e)?;
+        let url = if path.split('/').any(|part| part == "node_modules") {
+            p.add("npm", n, text(&e["version"]), e)?
+        } else {
+            p.sourced("npm", n, text(&e["version"]), e, &format!("file:{path}"))?
+        };
         if e["dev"] == true {
             p.pkgs.get_mut(&url).unwrap().dev = true
         }
@@ -129,14 +133,59 @@ fn yaml_one(s: &str) -> Result<Value> {
     }
     Ok(docs.remove(0))
 }
+// pnpm/docs/lockfile.md: only a boot importer may precede the project.
+fn boot_pair(boot: &Value, project: &Value) -> bool {
+    let root = &boot["importers"]["."];
+    let boot_keys = ["configDependencies", "packageManagerDependencies"];
+    boot["lockfileVersion"] == "9.0"
+        && project["lockfileVersion"] == boot["lockfileVersion"]
+        && map(boot).all(|(k, _)| {
+            matches!(
+                k.as_str(),
+                "lockfileVersion" | "importers" | "packages" | "snapshots"
+            )
+        })
+        && map(&boot["importers"]).count() == 1
+        && map(root).all(|(k, v)| boot_keys.contains(&k.as_str()) && v.is_object())
+        && boot_keys.iter().any(|k| map(&root[*k]).next().is_some())
+        && [boot, project]
+            .iter()
+            .all(|d| d["packages"].is_object() && d["snapshots"].is_object())
+        && project["importers"]["."].is_object()
+        && map(&project["importers"]).all(|(_, importer)| {
+            importer.is_object() && boot_keys.iter().all(|k| importer.get(*k).is_none())
+        })
+}
+
 pub(super) fn pnpm(p: &mut Project, s: &str) -> Result<()> {
-    let d = yaml_one(s)?;
+    // Parse the entire stream once so both documents share the same node budget.
+    let docs = yaml::documents(s)?;
+    let d = match docs.as_slice() {
+        [one] => one,
+        [boot, project] if boot_pair(boot, project) => {
+            p.boot = Some(map(&boot["packages"]).count());
+            eprintln!(
+                "Warning: skipped pnpm boot document ({} package entries for the package manager and config dependencies). Only project dependencies are included.",
+                map(&boot["packages"]).count()
+            );
+            project
+        }
+        _ => {
+            return Err(
+                "expected one pnpm project document, optionally preceded by its boot document"
+                    .into(),
+            );
+        }
+    };
     if !text(&d["lockfileVersion"]).starts_with("9.") {
         return Err("expected pnpm v9".into());
     }
+    if d.get("packages").is_some_and(|v| !v.is_object()) {
+        return Err("invalid pnpm packages".into());
+    }
+    let hints = source::hints(d);
     for (k, e) in map(&d["packages"]) {
-        let (n, v) = split(k)?;
-        let url = p.add("npm", n, v.split('(').next().unwrap_or(""), e)?;
+        let url = source::pnpm(p, k, e, &hints)?;
         p.alias(k, &url)?;
         groups(p, &url, e)?;
     }
@@ -158,22 +207,34 @@ pub(super) fn yarn(p: &mut Project, s: &str) -> Result<()> {
             if k == "__metadata" {
                 continue;
             }
-            let (n, loc) = split(text(&e["resolution"]))?;
+            let resolution = text(&e["resolution"]);
+            let (n, loc) = split(resolution)?;
+            let (n, loc) = if source::ambiguous(resolution, loc) {
+                ("", resolution)
+            } else {
+                (n, loc)
+            };
             if loc == "workspace:." {
                 p.root.name = n.into();
                 groups(p, "", e)?;
                 continue;
             }
             let ver = text(&e["version"]);
-            let url = p.add("npm", n, ver, e)?;
+            let patched = source::patch(n, loc, ver);
+            let url = if loc.starts_with("npm:") || patched {
+                p.add("npm", n, ver, e)?
+            } else {
+                source::add(p, n, loc, ver, true, e)?
+            };
             for key in k.split(", ") {
                 p.alias(key, &url)?
             }
             groups(p, &url, e)?;
-            if let Some(c) = text(&e["checksum"])
-                .rsplit('/')
-                .next()
-                .filter(|h| h.len() == 128)
+            if !patched
+                && let Some(c) = text(&e["checksum"])
+                    .rsplit('/')
+                    .next()
+                    .filter(|h| h.len() == 128)
             {
                 // Berry hashes its cached archive. Keep the distinction from a registry tarball.
                 if let Some(h) = hash(&format!("sha512:{c}")) {
@@ -219,6 +280,11 @@ pub(super) fn yarn(p: &mut Project, s: &str) -> Result<()> {
                     .strip_prefix("npm:")
                     .and_then(|r| r.rsplit_once('@'))
                     .map_or(n, |(r, _)| r);
+                let real = if source::ambiguous(key, range) {
+                    ""
+                } else {
+                    real
+                };
                 url = p.add("npm", real, ver, &row)?
             }
             p.alias(key, &url)?;

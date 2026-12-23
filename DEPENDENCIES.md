@@ -2,6 +2,8 @@
 
 Cargo metadata for all locked targets, including build dependencies.
 
+Optional online service: [Google Open Source Insights](https://docs.deps.dev/api/v3alpha/#getversionbatch), `POST https://api.deps.dev/v3alpha/versionbatch` for package metadata. See [terms and attribution](README.md#optional-enrichment-and-data-sources). No service responses are bundled.
+
 | Crate | Version | Licence |
 |---|---|---|
 | ahash | 0.8.17 | MIT OR Apache-2.0 |

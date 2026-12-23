@@ -12,7 +12,20 @@ pub(super) fn cargo(p: &mut Project, d: &Value, m: &Value) -> Result<()> {
             p.root.version = v.into();
             String::new()
         } else {
-            let url = p.add("cargo", n, v, row)?;
+            let url = match text(&row["source"]) {
+                "registry+https://github.com/rust-lang/crates.io-index"
+                | "sparse+https://index.crates.io/" => p.add("cargo", n, v, row)?,
+                "" => p.sourced("cargo", n, v, row, "file:")?,
+                raw => p.sourced(
+                    "cargo",
+                    n,
+                    v,
+                    row,
+                    raw.strip_prefix("registry+")
+                        .or_else(|| raw.strip_prefix("sparse+"))
+                        .unwrap_or(raw),
+                )?,
+            };
             if local && root.is_empty() {
                 p.dep("", n, &format!("{n}@{v}"), false)?
             }
@@ -34,6 +47,43 @@ pub(super) fn cargo(p: &mut Project, d: &Value, m: &Value) -> Result<()> {
     Ok(())
 }
 pub(super) fn go(p: &mut Project, sum: &str, m: &str) -> Result<()> {
+    // replace may follow require, and either directive may use a block.
+    // Never use the original module's public identity or go.sum for a fork.
+    let mut replacements = BTreeMap::new();
+    let mut replacing = false;
+    for line in m.lines() {
+        let line = line.split("//").next().unwrap_or("").trim();
+        if line == ")" {
+            replacing = false;
+            continue;
+        }
+        let spec = if replacing {
+            line
+        } else if let Some(rest) = line
+            .strip_prefix("replace")
+            .filter(|s| s.starts_with(char::is_whitespace))
+        {
+            rest.trim()
+        } else {
+            continue;
+        };
+        if spec == "(" {
+            replacing = true;
+            continue;
+        }
+        if spec.is_empty() {
+            continue;
+        }
+        let (from, to) = spec.split_once("=>").ok_or("invalid Go replacement")?;
+        let mut fields = from.split_whitespace();
+        let name = fields
+            .next()
+            .ok_or("missing Go replacement module")?
+            .trim_matches(['"', '`']);
+        let ver = fields.next().unwrap_or("").trim_matches(['"', '`']);
+        let target = to.trim().trim_matches(['"', '`']);
+        replacements.insert((name, ver), target);
+    }
     let mut block = false;
     for line in m.lines() {
         let parts: Vec<_> = line
@@ -47,7 +97,23 @@ pub(super) fn go(p: &mut Project, sum: &str, m: &str) -> Result<()> {
             ["require", "("] => block = true,
             [")"] => block = false,
             ["require", n, v] | [n, v] if block || parts[0] == "require" => {
-                let key = p.add("golang", n, v, &Value::Null)?;
+                let n = n.trim_matches(['"', '`']);
+                let v = v.trim_matches(['"', '`']);
+                let key = if let Some(target) = replacements
+                    .get(&(n, v))
+                    .or_else(|| replacements.get(&(n, "")))
+                {
+                    let local = target.starts_with(['.', '/', '\\'])
+                        || target.as_bytes().get(1) == Some(&b':');
+                    let loc = if local {
+                        format!("file:{target}")
+                    } else {
+                        "replace:".into()
+                    };
+                    p.sourced("golang", n, v, &Value::Null, &loc)?
+                } else {
+                    p.add("golang", n, v, &Value::Null)?
+                };
                 if !line.contains("// indirect") {
                     p.alias(&key, &key)?;
                     p.dep("", n, &key, false)?
@@ -68,7 +134,7 @@ pub(super) fn go(p: &mut Project, sum: &str, m: &str) -> Result<()> {
         if !m.is_empty() && !p.pkgs.contains_key(&key) {
             continue;
         }
-        p.add("golang", n, v, &Value::Null)?;
+        let key = p.add("golang", n, v, &Value::Null)?;
         p.pkgs
             .get_mut(&key)
             .unwrap()
@@ -114,7 +180,30 @@ pub(super) fn python(p: &mut Project, d: &Value, m: &Value) -> Result<()> {
             p.root.version = v.into();
             String::new()
         } else {
-            let key = p.add("pypi", n, v, row)?;
+            let source = &row["source"];
+            let registry = choose(&[&source["registry"], &source["url"]]);
+            let canonical = registry.trim_end_matches('/') == "https://pypi.org/simple"
+                && (source.get("registry").is_some() || source["type"] == "legacy")
+                && source.get("git").is_none();
+            let key = if source.is_null() || canonical {
+                p.add("pypi", n, v, row)?
+            } else {
+                let path = choose(&[
+                    &source["directory"],
+                    &source["editable"],
+                    &source["virtual"],
+                    &source["path"],
+                ]);
+                let loc = if !path.is_empty() {
+                    format!("file:{path}")
+                } else if source["type"] == "git" || source.get("git").is_some() {
+                    let git = choose(&[&source["git"], &source["url"]]);
+                    format!("git+{}", git.trim_start_matches("git+"))
+                } else {
+                    registry.into()
+                };
+                p.sourced("pypi", n, v, row, &loc)?
+            };
             let pkg = p.pkgs.get_mut(&key).unwrap();
             pkg.dev = row["category"] == "dev" || row["groups"] == json!(["dev"]);
             for file in list(&row["files"])
@@ -150,8 +239,9 @@ pub(super) fn requirements(p: &mut Project, s: &str) -> Result<()> {
             .ok_or("expected pinned name==version")?;
         let n = n.split('[').next().unwrap_or("").trim();
         let v = v.trim();
-        if v.is_empty()
-            || v.contains(['*', '=', ',', ' ', '/', '@'])
+        let pin = v.split('?').next().unwrap_or("");
+        if pin.is_empty()
+            || pin.contains(['*', '=', ',', ' ', '/', '@'])
             || !n
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
@@ -190,7 +280,16 @@ pub(super) fn manifest_only(p: &mut Project, m: &Value, lock: &str) -> Result<()
                 } else {
                     text(&spec["package"])
                 };
-                let url = p.add("cargo", real, v, &Value::Null)?;
+                let url = if let Some(path) = spec.get("path").and_then(Value::as_str) {
+                    p.sourced("cargo", real, v, spec, &format!("file:{path}"))?
+                } else if spec.get("git").is_some()
+                    || spec.get("registry").is_some()
+                    || spec.get("registry-index").is_some()
+                {
+                    p.sourced("cargo", real, v, spec, text(&spec["git"]))?
+                } else {
+                    p.add("cargo", real, v, &Value::Null)?
+                };
                 p.alias(&url, &url)?;
                 p.dep("", real, &url, group == "dev-dependencies")?;
             }

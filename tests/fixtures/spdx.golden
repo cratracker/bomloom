@@ -3,14 +3,14 @@
   "creationInfo": {
     "created": "2026-12-23T00:00:00Z",
     "creators": [
-      "Tool: bomloom-0.1.0"
+      "Tool: bomloom-0.1.1"
     ]
   },
   "dataLicense": "CC0-1.0",
   "documentDescribes": [
     "SPDXRef-0"
   ],
-  "documentNamespace": "https://spdx.org/spdxdocs/bomloom-389e7830d6b3a1331ba2d4f1900f480a434a502bde2be43a63a156b1a9be5fb7",
+  "documentNamespace": "https://spdx.org/spdxdocs/bomloom-07c5224b5d0c7124579dbecc08e9b4c29eb4a144d4cf3a6066e94e0d07e74c11",
   "name": "loom",
   "packages": [
     {
@@ -31,20 +31,14 @@
           "checksumValue": "0000000000000000000000000000000000000000000000000000000000000000"
         }
       ],
-      "comment": "bomloom:scope=dev",
+      "comment": "bomloom:scope=dev\nbomloom:source=non-registry\nbomloom:local=true",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceLocator": "pkg:npm/%40ex/a@2",
-          "referenceType": "purl"
-        }
-      ],
       "filesAnalyzed": false,
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "MIT",
       "name": "@ex/a",
+      "sourceInfo": "path=lib",
       "versionInfo": "2"
     }
   ],

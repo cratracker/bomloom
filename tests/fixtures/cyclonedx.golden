@@ -19,9 +19,20 @@
         {
           "name": "bomloom:scope",
           "value": "dev"
+        },
+        {
+          "name": "bomloom:source",
+          "value": "non-registry"
+        },
+        {
+          "name": "bomloom:local",
+          "value": "true"
+        },
+        {
+          "name": "bomloom:local-path",
+          "value": "lib"
         }
       ],
-      "purl": "pkg:npm/%40ex/a@2",
       "scope": "excluded",
       "type": "library",
       "version": "2"
@@ -48,7 +59,7 @@
         {
           "name": "bomloom",
           "type": "application",
-          "version": "0.1.0"
+          "version": "0.1.1"
         }
       ]
     }

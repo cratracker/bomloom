@@ -24,7 +24,7 @@ The installers in the checkout select Linux or macOS on x86_64 or arm64, or Wind
 A terminal session shows a short introduction on stderr.
 
 ```text
-Bomloom 0.1.0 by CRA Tracker
+Bomloom 0.1.1 by CRA Tracker
 https://cratracker.com/?ref=bomloom
 https://cratracker.com/cra/sbom?ref=bomloom
 ```
@@ -50,11 +50,30 @@ The default is CycloneDX 1.6 JSON. `--format spdx` selects SPDX 2.3 JSON. Use a 
 | go.mod and go.sum | Required modules, direct edges and h1 digests of module content. Historical sums and go.mod-only checksums do not establish shipped dependencies. A checksum file alone cannot identify direct edges. |
 | poetry.lock, uv.lock and pinned requirements.txt | pyproject.toml identity, named dependency links, recorded hashes and development groups. Pins use `name==version`. No includes, custom indexes or environment resolution. |
 
+### What a source reveals
+
+Bomloom separates public registry packages from direct downloads, Git and local sources. Private mirrors are handled like direct downloads. URL paths can contain access tokens even when a URL has no username or query string. Bomloom limits the source information it copies from a lockfile into either format.
+
+- Git on github.com, bitbucket.org and codeberg.org keeps `https://host/owner/repository`. GitLab.com keeps the full group and subgroup path to the repository. Bomloom retains a full 40- or 64-digit hexadecimal commit when available. It withholds the entire path if a retained segment looks random. Review private repository names before sharing.
+- Other source URLs keep only scheme and host, with a `bomloom:path-withheld` marker explaining why. If a host label looks random, Bomloom keeps only the parent domain when available. This origin alone cannot identify or retrieve the artifact. Userinfo, ports, queries and other fragments are discarded.
+- Local dependencies carry `bomloom:local=true`. A simple project-relative path can be included. Absolute paths, parent segments and ambiguous paths are withheld because they can identify users or disclose files outside the project. Bomloom does not open these paths.
+- Invalid locators are counted and dropped. Their components remain. Missing or invalid package identities can use the neutral name `redacted` with a warning. A URL basename never supplies a package name.
+
+Bomloom counts these non-registry entries and marks them with `bomloom:source=non-registry` in a CycloneDX property or SPDX package comment. They have no inferred public package URL. Keep the marker so `doctor --online` skips them even with an explicit ecosystem hint. CycloneDX uses external references and properties for sources. SPDX uses `downloadLocation` and `sourceInfo`.
+
+Workspace members, Cargo dependencies outside the standard crates.io index, private uv and Poetry sources and Go modules with matching `replace` directives are excluded from public lookups. A replaced Go requirement retains the declared name and version without the original module checksum. Bomloom does not infer a purl for an SPDX document root from a dependency ecosystem hint.
+
+A Yarn Berry patch keeps the npm purl only when the decoded wrapper names the same package at the exact locked npm version. The row carries `bomloom:patched=true`. No patch path or registry checksum is added, including during online repair with `--overwrite`. Other wrappers stay outside public lookups. Lockfiles do not always identify private registry overrides, including Yarn `npmScopes`. Use `--exclude` for private names even if the locator says `npm:`.
+
+For a [two-document pnpm lockfile](https://github.com/pnpm/pnpm/blob/main/pnpm/docs/lockfile.md), Bomloom inventories the project graph in the second document. It warns with the number of package entries skipped from the boot document and records the count as `bomloom:skipped` with value `pnpm-boot:N` in CycloneDX metadata or the SPDX document comment. These can include pnpm itself, configuration packages and their dependencies. Audit them separately if you need an inventory of everything installed during the build. Both documents share the YAML limits. Other multi-document layouts are rejected.
+
 Pass a lockfile, its manifest or a directory. Discovery skips symlinks, VCS metadata, .github, .venv, .yarn, node_modules, target and vendor. A directory combines projects into one inventory with the first named root in depth and path order. Prefer one release per run. Without a lock, Bomloom accepts literal pins from a selected project's package.json, Cargo.toml or pyproject.toml. It never runs package managers or chooses a version for a range.
 
-The generator retains development components with `bomloom:scope=dev` in a CycloneDX property or SPDX package comment. Other entries carry `runtime-or-unknown`. Package URLs identify rows. Multiple paths to the same URL can collapse, including builds from different sources. The graph follows recorded selectors and unambiguous package names. Unresolved declarations produce a warning. A missing version stays absent. Use the root overrides when the manifest lacks product information. Hashes describe the available locked artifacts, sometimes several platform distributions. They do not prove which bytes the build shipped.
+The generator retains development components with `bomloom:scope=dev` in a CycloneDX property or SPDX package comment. Other entries carry `runtime-or-unknown`. Package URLs identify registry rows. Multiple paths to the same URL can collapse, including builds from different sources. The graph follows recorded selectors and unambiguous package names. Unresolved declarations produce a warning. A missing version stays absent. Use the root overrides when the manifest lacks product information. Hashes describe the available locked artifacts, sometimes several platform distributions. They do not prove which bytes the build shipped.
 
 ## Check
+
+**Upgrading from 0.1.0?** Run `bomloom check` on existing SBOMs before sharing them. Security hints distinguish authentication data, misplaced URLs in identity fields and opaque values to review. It does not change the quality score. A clean check cannot rule out every secret, including arbitrary tokens embedded in a path. See the [security notice](CHANGELOG.md#security) for recovery steps.
 
 ```sh
 bomloom check app.cdx.json
@@ -99,7 +118,14 @@ bomloom doctor repaired.json --online -o enriched.json
 
 Doctor works on flat, unsigned CycloneDX 1.6 and SPDX 2.3 package lists. It adds missing document and root metadata, records the tool and time, assigns missing or duplicate references, normalizes common SPDX licence spellings and purls, merges compatible duplicate rows and repairs or removes broken dependency links. For reused IDs the first holder keeps the original reference. Review ambiguous cases. It never infers edges from co-occurrence. Supply `--ecosystem npm|cargo|pypi|golang` only for a known single ecosystem. Otherwise per-component properties such as `ecosystem` can guide inference. A package needs a name and version for inference.
 
-Licence parsing is strict. Bomloom accepts explicit spelling equivalents such as `Apache 2.0` and upgrades deprecated SPDX identifiers such as `GPL-2.0+` to `GPL-2.0-or-later`. It keeps ambiguous labels such as `GPL`, `LGPL`, `BSD` and `Apache` as written. Generated and enriched records use CycloneDX licence names or SPDX `licenseComments` for free text. When normalizing a spelling, Bomloom retains the original in `bomloom:original-license` or `licenseComments`.
+Licence parsing is strict. An exact full title from the bundled SPDX list maps to its unique current identifier, ignoring case and surrounding whitespace. For example, `MIT License` becomes `MIT`. Bomloom accepts explicit spelling equivalents such as `Apache 2.0` and upgrades deprecated SPDX identifiers such as `GPL-2.0+` to `GPL-2.0-or-later`. It keeps ambiguous labels such as `GPL`, `LGPL`, `BSD` and `Apache` as written. Generated and enriched records use CycloneDX licence names or SPDX `licenseComments` for free text. When normalizing a spelling, Bomloom retains the original in `bomloom:original-license` or `licenseComments`.
+
+Check and doctor name affected fields. Doctor handles URL evidence before enrichment, even without `--overwrite`.
+
+- Nonempty HTTP(S) userinfo, passwords in other URL authorities and query parameters such as `access_token`, `api_key`, `client_secret`, `password`, `auth` and `signature` trigger rotation advice. Doctor removes those parts and keeps the rest of the URL. The preview masks the removed data with `***`.
+- A raw URL in a name, version or purl identity is converted to the limited source information described above. An unsafe name becomes `redacted`. This alone does not trigger rotation advice.
+- Long, varied strings in URL paths or host labels can prompt a review. The heuristic looks for at least 20 characters with a mix of letters and digits, uppercase letters or varied hexadecimal digits. This review leaves existing values unchanged.
+- Ordinary SSH usernames, registry ports and scopes, licence texts and standard purl qualifiers such as `repository_url`, `vcs_url` and `download_url` are preserved. Review free text separately. A repaired copy cannot revoke a secret.
 
 `--dry-run` prints a field diff without writing an SBOM. The preview escapes terminal controls and bidirectional formatting characters. The default repair preserves declared facts, with structural corrections and equivalent spelling changes. `--overwrite` permits replacing populated fields with registry metadata and applying the target version to a differently labelled document. It cannot convert arbitrary schemas or replace an existing output file. Remaining schema errors stop the write. Keep the original and inspect the changes. Doctor records field, source and application date in `metadata.properties` under `bomloom:change`, or in the SPDX document comment because 2.3 has no general properties array.
 
@@ -115,19 +141,29 @@ bomloom doctor release.cdx.json --online --yes --exclude '@acme/*' --exclude 'in
 
 For Go, export [GOPRIVATE and GONOPROXY](https://go.dev/ref/mod#private-modules) in the process environment. Bomloom skips the union of their comma-separated module prefix patterns, even when both variables are set. In these Go patterns `*` and `?` stay within a path segment. It does not run `go env` or read settings saved only through `go env -w`. The disclosure counts excluded packages without printing their names. Exclusions apply before cache access and requests to every host. The repair diff and the inventory can still contain private names.
 
+For multiple eligible packages, Bomloom first sends the disclosed ecosystem, name and version to [GetVersionBatch](https://docs.deps.dev/api/v3alpha/#getversionbatch) at `POST https://api.deps.dev/v3alpha/versionbatch`. The [v3alpha API](https://docs.deps.dev/api/) is experimental and may change. The service accepts up to 5,000 version keys per request. Bomloom sends at most 100 per batch, follows up to eight pages per batch and processes up to 100 batches per run within the time and byte limits below. It matches replies by the echoed request. It uses a single licence expression when supplied and skips `non-standard` or multiple licences whose relationship is unknown.
+
+A separate pass checks up to ten packages per run at their registries for authors, artifact hashes and latest versions. For single packages or missing batch results, that pass can use the stable deps.dev v3 version endpoint. ClearlyDefined can supply missing licences. The disclosure lists possible fallback hosts before you consent.
+
+The summary counts packages changed, skipped or still missing licence evidence, plus remaining batch and registry work. To continue, use the saved output as input, keep the same exclusions and choose a new output file. Progress is stored as positions in the filtered inventory in the change history. A completed pass restarts on the next run and can reuse cached answers. Changing the list or exclusions can shift positions. A dry run saves no progress.
+
+```sh
+bomloom doctor reviewed.json --online --exclude '@acme/*' --exclude 'internal-*' -o next.json
+```
+
 | Source | Use and terms |
 |---|---|
 | [npm](https://docs.npmjs.com/policies/open-source-terms/), [crates.io](https://crates.io/policies/data-access), [PyPI](https://policies.python.org/pypi.org/Terms-of-Use/), [Go proxy](https://proxy.golang.org/) | Version and latest metadata from registry.npmjs.org, crates.io, pypi.org or proxy.golang.org. Respect each service's conditions and the authors' rights in package data. |
-| [Google Open Source Insights](https://docs.deps.dev/api/v3/#terms) | api.deps.dev supplies licence, deprecation and project-link evidence. [Google API terms](https://developers.google.com/terms) apply. Generated data is attributed to Google Open Source Insights under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Bomloom selects and reformats fields. Aggregated records retain their original terms. |
+| [Google Open Source Insights](https://docs.deps.dev/api/v3alpha/#terms) | api.deps.dev supplies licence, deprecation and project-link evidence. [Google API terms](https://developers.google.com/terms) apply. Generated data is attributed to Google Open Source Insights under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Bomloom selects and reformats fields. Aggregated records retain their original terms. API responses may be cached. |
 | [ClearlyDefined](https://docs.clearlydefined.io/docs/get-involved/using-data) | api.clearlydefined.io supplies declared licence evidence. [Curated data](https://github.com/clearlydefined/curated-data/blob/master/LICENSE) is CC0. Keep upstream attribution and check the package's licence separately. |
 
-Metadata varies by source. Bomloom uses published authors as authors or originators. It ignores supplier claims in all online responses, including with `--overwrite`. Single-artifact checksums, HTTPS repository and homepage links, latest versions and deprecation hints are added where available. Review these suggestions before distribution. Keep attribution with enriched exports. A source outage yields a partial result. The tool uses fixed HTTPS hosts, no redirects, an eight-second request timeout, at least 1.1 seconds between requests per host and pauses a host on rate limits. It processes at most 100 eligible packages, with a 180-second request budget, 2 MiB per answer and 64 MiB total. Proxy variables are ignored. TLS uses bundled trust roots, so corporate interception certificates may prevent requests.
+Metadata varies by source. Bomloom uses published authors as authors or originators. It ignores supplier claims in all online responses, including with `--overwrite`. For links supplied by public registries, Bomloom keeps HTTPS paths, strips userinfo, query and fragment, and rejects control, bidirectional and other non-ASCII characters. Single-artifact checksums, HTTPS repository and homepage links, latest versions and deprecation hints are added where available. Review these suggestions before distribution. Keep attribution with enriched exports. A source outage yields a partial result. The tool uses fixed HTTPS hosts, no redirects, an eight-second request timeout, at least 1.1 seconds between requests per host and pauses a host on rate limits. The request budget is 180 seconds, 2 MiB per answer and 64 MiB total. Proxy variables are ignored. TLS uses bundled trust roots, so corporate interception certificates may prevent requests.
 
 Successful responses can be cached for 24 hours in `~/.bomloom-cache`. On Unix the directory must belong to the effective user with no group or other permissions. Bomloom creates it with mode 0700. If it cannot verify ownership and permissions, including on Windows, it warns and continues without caching. Changes from cached responses show `source=cache:HOST`. The date records when the change was applied. Cache files can reveal package names and can be altered by other processes running as the same user. **On persistent CI runners set HOME to a fresh, private directory for each job** and remove it after the job.
 
 ## GitHub Action
 
-Pin the action to a reviewed full commit SHA and replace both placeholders below. By default it downloads the v0.1.0 release archive and checks it against the checksums committed in action.yml. Set `build-from-source: 'true'` to build with the pinned toolchain and Cargo.lock in an isolated temporary directory. That build runs with a clean environment, but dependency build scripts still have the runner account's file and network access. Analysis is offline.
+Pin the action to a reviewed full commit SHA and replace both placeholders below. By default it downloads the v0.1.0 release archive and checks it against the checksums committed in action.yml. For the 0.1.1 changes, set `build-from-source: 'true'` to build with the pinned toolchain and Cargo.lock in an isolated temporary directory. That build runs with a clean environment, but dependency build scripts still have the runner account's file and network access. Analysis is offline.
 
 ```yaml
 permissions:

@@ -46,6 +46,24 @@ pub fn namespace(v: &Value) -> String {
 pub fn tool() -> Value {
     json!({"type":"application","name":"bomloom","version":VERSION})
 }
+// Do not choose between distinct current identifiers that share a title.
+fn title_id(title: &str) -> Option<&'static str> {
+    static TITLES: std::sync::LazyLock<BTreeMap<String, Option<&'static str>>> =
+        std::sync::LazyLock::new(|| {
+            let mut titles = BTreeMap::new();
+            for entry in spdx::identifiers::LICENSES {
+                if spdx::license_id(entry.name).is_some_and(|id| !id.is_deprecated()) {
+                    titles
+                        .entry(entry.full_name.trim().to_lowercase())
+                        .and_modify(|id| *id = None)
+                        .or_insert(Some(entry.name));
+                }
+            }
+            titles
+        });
+    TITLES.get(&title.trim().to_lowercase()).copied().flatten()
+}
+
 pub fn license(s: &str) -> Option<String> {
     if s.len() > 512 {
         return None;
@@ -71,7 +89,7 @@ pub fn license(s: &str) -> Option<String> {
             "LGPL-3.0+" => "LGPL-3.0-or-later",
             "AGPL-1.0" => "AGPL-1.0-only",
             "AGPL-3.0" => "AGPL-3.0-only",
-            _ => s,
+            _ => title_id(s).unwrap_or(s),
         },
     };
     spdx::Expression::parse_mode(s, spdx::ParseMode::STRICT)
@@ -137,7 +155,128 @@ pub fn hash(raw: &str) -> Option<(String, String)> {
     (hex.len() == len).then(|| (alg.into(), hex))
 }
 #[derive(Default)]
+pub struct Source {
+    pub withheld: bool,
+    pub local: bool,
+    pub invalid: usize,
+    pub invalid_name: bool,
+    pub repository: String,
+    pub commit: String,
+    pub tarball: String,
+    pub path: String,
+}
+impl Source {
+    pub fn unknown(&self) -> bool {
+        !self.local && self.repository.is_empty() && self.tarball.is_empty()
+    }
+
+    pub fn attach(&self, row: &mut Value, sp: bool) {
+        let mut projected = if sp {
+            json!({"comment":""})
+        } else {
+            json!({"properties":[]})
+        };
+        self.emit(&mut projected, sp);
+        for (k, v) in map(&projected) {
+            if k == "comment" || k == "sourceInfo" {
+                let mut current = row[k].as_str().unwrap_or_default().to_owned();
+                for l in text(v).lines() {
+                    if !current.lines().any(|old| old == l) {
+                        if !current.is_empty() {
+                            current.push('\n');
+                        }
+                        current.push_str(l);
+                    }
+                }
+                row[k] = json!(current);
+            } else if v.is_array() {
+                if row[k].is_null() {
+                    row[k] = json!([]);
+                }
+                if let Some(a) = row[k].as_array_mut() {
+                    for extra in list(v) {
+                        if !a.contains(extra) {
+                            a.push(extra.clone());
+                        }
+                    }
+                }
+            } else if !check::present(&row[k]) {
+                row[k] = v.clone();
+            }
+        }
+    }
+    fn emit(&self, row: &mut Value, sp: bool) {
+        let marker = "bomloom:source";
+        let mut flags = vec![(marker, "non-registry")];
+        if self.local {
+            flags.push(("bomloom:local", "true"));
+        }
+        if self.withheld {
+            flags.push(("bomloom:path-withheld", "path may contain a credential"));
+        }
+        if sp {
+            for (key, value) in flags {
+                row["comment"] = json!(format!("{}\n{key}={value}", text(&row["comment"])));
+            }
+            let info = [
+                ("repository", &self.repository),
+                ("commit", &self.commit),
+                ("path", &self.path),
+            ]
+            .into_iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>();
+            if !info.is_empty() {
+                row["sourceInfo"] = json!(info.join("\n"));
+            }
+            if !self.tarball.is_empty() {
+                row["downloadLocation"] = json!(self.tarball);
+            } else if !self.repository.is_empty() {
+                row["downloadLocation"] = json!(self.repository);
+            }
+        } else {
+            let props = row["properties"].as_array_mut().unwrap();
+            for (key, value) in flags {
+                props.push(json!({"name":key,"value":value}));
+            }
+            for (key, value) in [
+                ("bomloom:commit", &self.commit),
+                ("bomloom:local-path", &self.path),
+            ] {
+                if !value.is_empty() {
+                    props.push(json!({"name":key,"value":value}));
+                }
+            }
+            let mut refs = vec![];
+            for (kind, url) in [("vcs", &self.repository), ("distribution", &self.tarball)] {
+                if !url.is_empty() {
+                    refs.push(json!({"type":kind,"url":url}));
+                }
+            }
+            if !refs.is_empty() {
+                row["externalReferences"] = json!(refs);
+            }
+        }
+    }
+}
+
+pub fn non_registry(row: &Value, sp: bool) -> bool {
+    if sp {
+        text(&row["comment"])
+            .lines()
+            .any(|line| line == "bomloom:source=non-registry")
+    } else {
+        list(&row["properties"])
+            .iter()
+            .any(|p| p["name"] == "bomloom:source" && p["value"] == "non-registry")
+    }
+}
+
+#[derive(Default)]
 pub struct Package {
+    pub patched: bool,
+    pub source: Option<Source>,
     pub name: String,
     pub version: String,
     pub license: String,
@@ -147,6 +286,7 @@ pub struct Package {
 }
 #[derive(Default)]
 pub struct Graph {
+    pub boot: Option<usize>,
     pub root: Package,
     pub packages: BTreeMap<String, Package>,
     pub edges: BTreeSet<(String, String)>,
@@ -196,12 +336,30 @@ impl Graph {
             if i != 0 {
                 let scope = if p.dev { "dev" } else { "runtime-or-unknown" };
                 if spdx {
-                    row["externalRefs"] = json!([external(url)]);
                     row["comment"] = json!(format!("bomloom:scope={scope}"));
                 } else {
-                    row["purl"] = json!(url);
                     row["scope"] = json!(if p.dev { "excluded" } else { "required" });
                     row["properties"] = json!([{"name":"bomloom:scope","value":scope}]);
+                }
+                if p.patched {
+                    let identity = purl("npm", &p.name, &p.version);
+                    if spdx {
+                        row["externalRefs"] = json!([external(&identity)]);
+                        row["comment"] =
+                            json!(format!("bomloom:scope={scope}\nbomloom:patched=true"));
+                    } else {
+                        row["purl"] = json!(identity);
+                        row["properties"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!({"name":"bomloom:patched","value":"true"}));
+                    }
+                } else if let Some(source) = &p.source {
+                    source.emit(&mut row, spdx);
+                } else if spdx {
+                    row["externalRefs"] = json!([external(url)]);
+                } else {
+                    row["purl"] = json!(url);
                 }
             }
             if !p.supplier.is_empty() {
@@ -247,6 +405,9 @@ impl Graph {
                 "creationInfo": {"created": a.date, "creators": [format!("Tool: bomloom-{VERSION}")]},
                 "documentDescribes": ["SPDXRef-0"], "packages": rows, "relationships": relations
             });
+            if let Some(count) = self.boot {
+                doc["comment"] = json!(format!("bomloom:skipped=pnpm-boot:{count}"));
+            }
             doc["documentNamespace"] = json!(namespace(&doc));
             Ok(doc)
         } else {
@@ -255,11 +416,16 @@ impl Graph {
                 .into_iter()
                 .map(|(k, v)| json!({"ref":k,"dependsOn":v}))
                 .collect();
-            Ok(json!({
+            let mut doc = json!({
                 "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
                 "metadata": {"timestamp": a.date, "tools": {"components": [tool()]}, "component": root},
                 "components": rows, "dependencies": deps
-            }))
+            });
+            if let Some(count) = self.boot {
+                doc["metadata"]["properties"] =
+                    json!([{"name":"bomloom:skipped","value":format!("pnpm-boot:{count}")}]);
+            }
+            Ok(doc)
         }
     }
 }

@@ -350,7 +350,8 @@ pub fn report(v: &Value) -> Result<Report> {
         0
     };
 
-    let provenance = doctor::history(v, sp);
+    let mut provenance = doctor::history(v, sp);
+    provenance.retain(|s| !privacy::sensitive("value", s));
     let gain = provenance
         .iter()
         .rev()
@@ -377,6 +378,9 @@ pub fn report(v: &Value) -> Result<Report> {
         provenance,
         hints: vec![],
     };
+    for warning in privacy::warnings(v) {
+        r.hint("Security", warning, "how-to-read-an-sbom");
+    }
     if !valid {
         r.hint(
             "Schema",

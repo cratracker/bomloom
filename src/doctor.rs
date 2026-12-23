@@ -41,14 +41,23 @@ fn object(v: &Value) -> Result<()> {
         Err("expected object in SBOM".into())
     }
 }
-fn naming(c: &mut Value, sp: bool, a: &Args, at: &str, log: &mut Vec<String>) -> Result<()> {
+fn naming(
+    c: &mut Value,
+    sp: bool,
+    root: bool,
+    a: &Args,
+    at: &str,
+    log: &mut Vec<String>,
+) -> Result<()> {
     let old = url(c, sp);
     let name = text(&c["name"]);
     let version = text(&c[if sp { "versionInfo" } else { "version" }]);
     if name.len() + version.len() + old.len() > 4096 {
         return Err("oversized identity".into());
     }
-    let hinted = if !a.eco.is_empty() {
+    let hinted = if root || render::non_registry(c, sp) {
+        ""
+    } else if !a.eco.is_empty() {
         a.eco.as_str()
     } else {
         list(&c["properties"])
@@ -366,20 +375,23 @@ pub fn repair(d: Value, a: &Args) -> Result<Value> {
     if a.online {
         repair_with(d, a, &mut online::client())
     } else {
-        repair_with(d, a, &mut |_| Err::<Value, _>("network disabled".into()))
+        repair_with(d, a, &mut |_, _| Err::<Value, _>("network disabled".into()))
     }
 }
 pub fn repair_with<T: Into<online::Answer>>(
     mut d: Value,
     a: &Args,
-    fetch: &mut dyn FnMut(&str) -> Result<T>,
+    fetch: &mut online::Fetch<'_, T>,
 ) -> Result<Value> {
     let sp = check::is_spdx(&d)?;
+    for warning in privacy::warnings(&d) {
+        eprintln!("{warning}");
+    }
     if d.get("signature").is_some() {
         return Err("cannot modify signed document".into());
     }
     let before = check::report(&d)?.score;
-    let mut log = vec![];
+    let mut log = privacy::scrub(&mut d, false);
     if a.name.len() > 512 || a.version.len() > 512 {
         return Err("oversized root".into());
     }
@@ -403,6 +415,13 @@ pub fn repair_with<T: Into<online::Answer>>(
     let mut aliases = BTreeMap::new();
     let mut seen = BTreeMap::new();
     let mut next = 0;
+    // SPDX represents the project itself as a package. A dependency
+    // ecosystem hint is not evidence that the project is published.
+    let roots: BTreeSet<_> = list(&d["documentDescribes"])
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     let rows = array(&mut d, field)?;
     let mut kept = Vec::new();
     let reserved: BTreeSet<_> = rows.iter().map(|r| text(&r[id]).to_string()).collect();
@@ -426,7 +445,8 @@ pub fn repair_with<T: Into<online::Answer>>(
         } else {
             fill(&mut row, "type", json!("library"), &at, &mut log)
         }
-        naming(&mut row, sp, a, &at, &mut log)?;
+        let root = sp && roots.contains(text(&row[id]));
+        naming(&mut row, sp, root, a, &at, &mut log)?;
         let mut key = text(&row[id]).to_string();
         if key.len() > 512 {
             return Err("oversized reference".into());

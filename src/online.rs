@@ -5,7 +5,12 @@ use render::{encode, hash, set_license};
 use sha2::{Digest, Sha256};
 use std::time::{Instant, SystemTime};
 
-pub fn plan(purl: &str) -> Option<Vec<String>> {
+pub struct Lookup {
+    request: Value,
+    urls: Vec<String>,
+}
+
+pub fn plan(purl: &str) -> Option<Lookup> {
     let (eco, rest) = purl.strip_prefix("pkg:")?.split_once('/')?;
     let (raw, v) = rest.rsplit_once('@')?;
     let name = raw.replace("%40", "@");
@@ -73,7 +78,10 @@ pub fn plan(purl: &str) -> Option<Vec<String>> {
         }
     };
     urls.extend([format!("{deps}/versions/{v}"), cd]);
-    Some(urls)
+    Some(Lookup {
+        request: json!({"versionKey":{"system":system.to_ascii_uppercase(),"name":name,"version":v}}),
+        urls,
+    })
 }
 fn host(url: &str) -> &str {
     url.split('/').nth(2).unwrap_or("")
@@ -117,7 +125,10 @@ impl From<Value> for Answer {
         }
     }
 }
-pub fn client() -> impl FnMut(&str) -> Result<Answer> {
+const BATCH: &str = "https://api.deps.dev/v3alpha/versionbatch";
+pub type Fetch<'a, T> = dyn FnMut(&str, Option<&Value>) -> Result<T> + 'a;
+
+pub fn client() -> impl FnMut(&str, Option<&Value>) -> Result<Answer> {
     // Defer all filesystem access until after disclosure and consent.
     let mut directory = None;
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -131,16 +142,26 @@ pub fn client() -> impl FnMut(&str) -> Result<Answer> {
     let mut blocked = BTreeSet::<String>::new();
     let mut remaining = 64 * 1024 * 1024usize;
     let start = Instant::now();
-    move |url| {
+    move |url, body| {
         const CAP: usize = 2 * 1024 * 1024;
         if remaining < CAP || start.elapsed() > Duration::from_secs(180) {
             return Err("request budget reached".into());
         }
         let h = host(url);
+        let body = body.map(Value::to_string);
+        let mut key = Sha256::new();
+        key.update(url);
+        if let Some(data) = &body {
+            if url != BATCH || data.len() > CAP {
+                return Err("invalid batch request".into());
+            }
+            key.update([0]);
+            key.update(data);
+        }
         let cache = directory
             .get_or_insert_with(cache_dir)
             .as_ref()
-            .map(|p| p.join(format!("{:x}.json", Sha256::digest(url))));
+            .map(|p| p.join(format!("{:x}.json", key.finalize())));
         if let Some(path) = &cache
             && let Ok(meta) = path.symlink_metadata()
             && meta.is_file()
@@ -166,20 +187,29 @@ pub fn client() -> impl FnMut(&str) -> Result<Answer> {
         if let Some(t) = last.get(h) {
             std::thread::sleep(Duration::from_millis(1100).saturating_sub(t.elapsed()))
         }
+        if start.elapsed() >= Duration::from_secs(180) {
+            return Err("request budget reached".into());
+        }
         last.insert(h.into(), Instant::now());
-        let response = agent
-            .get(url)
-            .header(
-                "User-Agent",
-                concat!(
-                    "bomloom/",
-                    env!("CARGO_PKG_VERSION"),
-                    " (https://github.com/cratracker/bomloom)"
-                ),
-            )
-            .call();
+        const USER_AGENT: &str = concat!(
+            "bomloom/",
+            env!("CARGO_PKG_VERSION"),
+            " (https://github.com/cratracker/bomloom)"
+        );
+        let response = if let Some(body) = body {
+            agent
+                .post(BATCH)
+                .header("User-Agent", USER_AGENT)
+                .header("Content-Type", "application/json")
+                .send(body.as_bytes())
+        } else {
+            agent.get(url).header("User-Agent", USER_AGENT).call()
+        };
         let response = match response {
             Ok(r) if r.status() == 200 => r,
+            Err(ureq::Error::StatusCode(400 | 405)) if url == BATCH => {
+                return Err("unsupported batch".into());
+            }
             Err(ureq::Error::StatusCode(404)) => return Err("no entry".into()),
             _ => {
                 blocked.insert(h.into());
@@ -205,7 +235,7 @@ pub fn client() -> impl FnMut(&str) -> Result<Answer> {
 }
 fn pick<'a>(vals: &[&'a Value]) -> &'a str {
     vals.iter()
-        .map(|x| text(x))
+        .filter_map(|x| x.as_str())
         .find(|x| !x.is_empty() && x.len() <= 512 && !x.chars().any(char::is_control))
         .unwrap_or("")
 }
@@ -249,6 +279,9 @@ fn facts(h: &str, v: &Value, latest: bool) -> Facts {
     .find(|s| !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control))
     .unwrap_or("")
     .into();
+    if h == "api.deps.dev" && f.lic.eq_ignore_ascii_case("non-standard") {
+        f.lic.clear();
+    }
     f.author = pick(&[
         &v["author"]["name"],
         &v["author"],
@@ -322,7 +355,12 @@ fn add(c: &mut Value, sp: bool, f: Facts, overwrite: bool) -> Result<Vec<&'stati
         }
     }
     let key = if sp { "checksums" } else { "hashes" };
+    let patched = check::prop(c, "bomloom:patched")
+        || text(&c["comment"])
+            .lines()
+            .any(|line| line == "bomloom:patched=true");
     if let Some((alg, h)) = f.digest
+        && !patched
         && (overwrite || list(&c[key]).is_empty())
     {
         c[key] = if sp {
@@ -333,15 +371,12 @@ fn add(c: &mut Value, sp: bool, f: Facts, overwrite: bool) -> Result<Vec<&'stati
         fields.push("checksum")
     }
     for (k, v) in [("website", f.home), ("vcs", f.repo)] {
-        if !v.starts_with("https://")
-            || v.parse::<ureq::http::Uri>()
-                .ok()
-                .is_none_or(|u| u.host().is_none())
-            || v.contains(['@', '?', '#'])
-            || v.chars().any(char::is_whitespace)
-        {
+        // A public registry response may keep its HTTPS path. User lockfile
+        // sources have a stricter policy in generate::source.
+        let Some(link) = privacy::parse_url(&v).filter(|u| u.scheme == "https") else {
             continue;
-        }
+        };
+        let v = format!("https://{}{}", link.authority, link.path);
         if sp {
             let field = if k == "website" {
                 "homepage"
@@ -389,73 +424,8 @@ fn add(c: &mut Value, sp: bool, f: Facts, overwrite: bool) -> Result<Vec<&'stati
     }
     Ok(fields)
 }
-pub fn enrich<T: Into<Answer>>(
-    d: &mut Value,
-    sp: bool,
-    a: &Args,
-    log: &mut Vec<String>,
-    fetch: &mut dyn FnMut(&str) -> Result<T>,
-) -> Result<()> {
-    let field = if sp { "packages" } else { "components" };
-    let filters = exclude::Filters::new(&a.exclude)?;
-    let mut excluded = 0;
-    let mut jobs = vec![];
-    let mut omitted = 0;
-    for (i, c) in list(&d[field]).iter().enumerate() {
-        let u = url(c, sp);
-        if filters.excludes(u) {
-            excluded += 1;
-            continue;
-        }
-        if jobs.len() < 100
-            && let Some(urls) = plan(u)
-        {
-            eprintln!(
-                "{u} -> {}, api.deps.dev, api.clearlydefined.io (version and latest metadata)",
-                host(&urls[0])
-            );
-            jobs.push((i, urls))
-        } else {
-            omitted += 1
-        }
-    }
-    eprintln!("Excluded {excluded} packages by privacy filters");
-    if omitted > 0 {
-        eprintln!("Skipped {omitted} unsupported, unversioned or over-budget packages")
-    }
-    if jobs.is_empty() {
-        return Ok(());
-    }
-    if !a.yes {
-        eprint!("Send these package names and versions? Type yes to continue: ");
-        let mut s = String::new();
-        std::io::BufRead::read_line(&mut std::io::stdin().lock().take(16), &mut s).map_err(err)?;
-        if s.trim() != "yes" {
-            return Err("cancelled".into());
-        }
-    }
-    let mut failed = 0;
-    for (i, urls) in jobs {
-        let c = &mut d[field][i];
-        for (index, u) in urls.iter().enumerate() {
-            let Ok(data) = fetch(u) else {
-                failed += 1;
-                continue;
-            };
-            let h = host(u);
-            let Answer { data, cached } = data.into();
-            let source = if cached { "cache:" } else { "" };
-            let f = facts(h, &data, index == 1);
-            for change in add(c, sp, f, a.overwrite && index < 2)? {
-                log.push(format!("{field}[{i}].{change} source={source}{h}"))
-            }
-        }
-    }
-    if failed > 0 {
-        eprintln!("Partial enrichment: {failed} unavailable responses")
-    }
-    Ok(())
-}
+mod batch;
+pub use batch::enrich;
 
 #[cfg(test)]
 mod audit {
@@ -528,5 +498,74 @@ mod audit {
             );
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn public_links_keep_only_safe_https_paths() {
+    for sp in [false, true] {
+        for link in [
+            "https://evil.example/\u{202e}FAKE",
+            "https://evil.example/\u{85}FAKE",
+            "http://host.example/FAKE",
+            "https://example.org:99999/FAKE",
+        ] {
+            let mut row = json!({});
+            add(
+                &mut row,
+                sp,
+                Facts {
+                    home: link.into(),
+                    repo: link.into(),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+            assert_eq!(row, json!({}));
+        }
+        let mut row = json!({});
+        add(
+            &mut row,
+            sp,
+            Facts {
+                home: "https://u:FAKE@host.example/home?token=FAKE#FAKE".into(),
+                repo: "https://example.org/repo#FAKE".into(),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+        let s = row.to_string();
+        assert!(
+            s.contains("https://host.example/home")
+                && s.contains("https://example.org/repo")
+                && !s.contains("FAKE")
+        );
+    }
+}
+
+#[test]
+fn patched_archives_never_gain_registry_hashes() {
+    for sp in [false, true] {
+        let mut row = if sp {
+            json!({"comment":"bomloom:patched=true"})
+        } else {
+            json!({"properties":[{"name":"bomloom:patched","value":"true"}]})
+        };
+        for overwrite in [false, true] {
+            let fields = add(
+                &mut row,
+                sp,
+                Facts {
+                    digest: Some(("SHA-256".into(), "ab".repeat(32))),
+                    ..Default::default()
+                },
+                overwrite,
+            )
+            .unwrap();
+            assert!(!fields.contains(&"checksum"));
+            assert!(row.get("hashes").is_none() && row.get("checksums").is_none());
+        }
     }
 }

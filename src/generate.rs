@@ -2,6 +2,7 @@ use super::*;
 use render::{Graph, Package, hash, normalize, purl};
 mod node;
 mod other;
+pub(crate) mod source;
 const LOCKS: &[&str] = &[
     "package-lock.json",
     "npm-shrinkwrap.json",
@@ -84,6 +85,31 @@ fn meta(p: &mut Package, v: &Value) {
     if !s.is_empty() {
         p.supplier = s.into()
     }
+}
+fn valid_name(eco: &str, n: &str) -> bool {
+    let alnum = |c: char| c.is_ascii_alphanumeric();
+    let plain = |s: &str| {
+        !s.is_empty()
+            && !matches!(s, "." | "..")
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    match eco {
+        "npm" => source::name(n),
+        "cargo" => plain(n) && !n.contains('.'),
+        "golang" => n.split('/').all(|s| {
+            !s.is_empty()
+                && !matches!(s, "." | "..")
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
+        }),
+        "pypi" => plain(n) && n.starts_with(alnum) && n.ends_with(alnum),
+        _ => false,
+    }
+}
+fn valid_version(v: &str) -> bool {
+    v.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._+-!".contains(&b))
 }
 fn validate(x: &str) -> Result<()> {
     if x.len() > 512 || x.chars().any(|c| c.is_control()) {
@@ -188,6 +214,20 @@ pub fn generate(a: &Args) -> Result<Value> {
         if !text(&root["version"]).is_empty() {
             project.root.version = text(&root["version"]).into()
         }
+        let eco = match manifest(lock) {
+            "package.json" => "npm",
+            "Cargo.toml" => "cargo",
+            "go.mod" => "golang",
+            _ => "pypi",
+        };
+        if !project.root.name.is_empty() && !valid_name(eco, &project.root.name) {
+            project.root.name = "redacted".into();
+            eprintln!("Warning: invalid project name withheld");
+        }
+        if !valid_version(&project.root.version) {
+            project.root.version.clear();
+            eprintln!("Warning: invalid project version withheld");
+        }
         meta(&mut project.root, root);
         project.finish(&mut g)?;
     }
@@ -202,6 +242,37 @@ pub fn generate(a: &Args) -> Result<Value> {
     }
     validate(&g.root.name)?;
     validate(&g.root.version)?;
+    // Free-text metadata can also contain a URL. Never pass it through as
+    // an alternative way of publishing a private locator.
+    let mut omitted = 0;
+    for pkg in std::iter::once(&mut g.root).chain(g.packages.values_mut()) {
+        for field in [&mut pkg.supplier, &mut pkg.license] {
+            if privacy::sensitive("name", field) {
+                field.clear();
+                omitted += 1;
+            }
+        }
+    }
+    if omitted > 0 {
+        eprintln!("Warning: {omitted} URL-like metadata fields withheld");
+    }
+    let sources = g.packages.values().filter_map(|p| p.source.as_ref());
+    let total = sources.clone().count();
+    let invalid: usize = sources.clone().map(|s| s.invalid).sum();
+    let names = sources.clone().filter(|s| s.invalid_name).count();
+    if invalid > 0 {
+        eprintln!("Warning: {invalid} invalid source locators or versions dropped");
+    }
+    if names > 0 {
+        eprintln!("Warning: {names} invalid or unavailable package names replaced with redacted");
+    }
+    let unknown = sources.filter(|s| s.unknown()).count();
+    if total > 0 {
+        let noun = if total == 1 { "entry" } else { "entries" };
+        eprintln!(
+            "Warning: {total} non-registry {noun} retained without public purls, {unknown} with unknown locators."
+        );
+    }
     g.output(a)
 }
 
@@ -209,6 +280,7 @@ pub fn generate(a: &Args) -> Result<Value> {
 // Ambiguous selectors have no target. Never guess which locked version is in use.
 #[derive(Default)]
 struct Project {
+    boot: Option<usize>,
     root: Package,
     pkgs: BTreeMap<String, Package>,
     selectors: BTreeMap<String, Option<String>>,
@@ -237,19 +309,73 @@ impl Project {
         Ok(())
     }
     fn add(&mut self, eco: &str, n: &str, v: &str, e: &Value) -> Result<String> {
+        if eco == "npm" {
+            return source::add(self, n, v, "", false, e);
+        }
+        self.insert(eco, n, v, e, None)
+    }
+    // A non-public source remains part of the graph but never participates
+    // in the registry lookup plan, even when its name and version look public.
+    fn sourced(&mut self, eco: &str, n: &str, v: &str, e: &Value, locator: &str) -> Result<String> {
+        self.insert(eco, n, v, e, Some((source::project(locator), locator)))
+    }
+    fn insert(
+        &mut self,
+        eco: &str,
+        n: &str,
+        v: &str,
+        e: &Value,
+        source: Option<(render::Source, &str)>,
+    ) -> Result<String> {
         validate(n)?;
         validate(v)?;
-        if n.is_empty() || n.contains("://") || n.contains(['\\', '?', '#']) {
-            return Err("invalid package name".into());
+        let mut source = source;
+        let invalid_name = !valid_name(eco, n);
+        let invalid_version = !valid_version(v);
+        if invalid_name || invalid_version {
+            let (src, _) = source.get_or_insert_with(|| (render::Source::default(), n));
+            src.invalid_name = invalid_name;
+            src.invalid += usize::from(invalid_version);
         }
-        let n = normalize(eco, n);
-        let url = purl(eco, &n, v);
+        let v = if invalid_version { "" } else { v };
+        let n = normalize(eco, if invalid_name { "redacted" } else { n });
+        let patched = eco == "npm"
+            && source.is_none()
+            && node::split(text(&e["resolution"]))
+                .is_ok_and(|(outer, loc)| outer == n && source::patch(&n, loc, v));
+        // Non-registry graph keys are internal and never become package URLs.
+        let url = if let Some((src, key)) = &source {
+            use sha2::{Digest, Sha256};
+            let identity = (
+                &n,
+                v,
+                key,
+                &src.repository,
+                &src.commit,
+                &src.tarball,
+                &src.path,
+            );
+            format!(
+                "source:{:x}",
+                Sha256::digest(serde_json::to_vec(&identity).map_err(err)?)
+            )
+        } else if patched {
+            use sha2::{Digest, Sha256};
+            format!("patched:{:x}", Sha256::digest(text(&e["resolution"])))
+        } else {
+            purl(eco, &n, v)
+        };
         self.alias(&n, &url)?;
         self.alias(&format!("{n}@{v}"), &url)?;
         let p = self.pkgs.entry(url.clone()).or_default();
+        p.patched = patched;
+        p.source = source.map(|(src, _)| src);
         p.name = n;
         p.version = v.into();
         meta(p, e);
+        if patched {
+            return Ok(url);
+        }
         for digest in
             choose(&[&e["integrity"], &e["resolution"]["integrity"]]).split_ascii_whitespace()
         {
@@ -269,6 +395,9 @@ impl Project {
     fn finish(self, g: &mut Graph) -> Result<()> {
         if g.root.name.is_empty() {
             g.root = self.root
+        }
+        if let Some(count) = self.boot {
+            *g.boot.get_or_insert(0) += count;
         }
         g.work += self.bytes;
         let mut adj: BTreeMap<&str, Vec<(&str, bool)>> = BTreeMap::new();
