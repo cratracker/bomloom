@@ -1,5 +1,5 @@
 Bomloom third-party notices
-Cargo.lock SHA-256: 2e633e99bcc6efdd28d3d7eaa788e1fa1bb5296e6afbba6454fba4d1547ce25c
+Cargo.lock SHA-256: 060ebd44c0d339b98b07fb59225bde2acc983784f9545f7052e03ad497085167
 137 locked dependencies across all targets, including build dependencies.
 Identical texts are grouped under all applicable packages.
 

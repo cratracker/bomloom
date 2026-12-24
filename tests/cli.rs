@@ -60,7 +60,8 @@ fn ecosystems() {
             "package.json",
             r#"{"name":"loom","version":"1","dependencies":{"one":"^2"}}"#,
             "yarn.lock",
-            "__metadata:\n  version: 8\n\"one@npm:^2\":\n  resolution: \"one@npm:2.0.0\"\n  version: 2.0.0",
+            // with the project entry every Berry file has
+            "__metadata:\n  version: 8\n\"one@npm:^2\":\n  resolution: \"one@npm:2.0.0\"\n  version: 2.0.0\n\"loom@workspace:.\":\n  resolution: \"loom@workspace:.\"\n  version: 0.0.0-use.local\n  dependencies:\n    one: \"npm:^2\"",
             "pkg:npm/one@2.0.0",
         ),
         (
@@ -322,7 +323,7 @@ fn never_send_without_consent() {
 fn ambiguous_licences_remain_verbatim_in_both_formats() {
     let p = Project::new("licences");
     for name in ["GPL", "LGPL", "BSD", "Apache", "GPLv2", "MIT/Apache-2.0"] {
-        p.save("package-lock.json", &json!({"name":"loom","version":"1","lockfileVersion":3,"packages":{"node_modules/pkg":{"version":"2","license":name}}}).to_string());
+        p.save("package-lock.json", &json!({"name":"loom","version":"1","lockfileVersion":3,"packages":{"":{},"node_modules/pkg":{"version":"2","license":name}}}).to_string());
         let c = p.json(&["generate", "."], 0);
         assert_eq!(
             c["components"][0]["licenses"],
@@ -516,7 +517,7 @@ fn exact_spdx_titles_retain_source() {
         ("Apache License 2.0", "Apache-2.0"),
         ("GNU General Public License v2.0 only", "GPL-2.0-only"),
     ] {
-        p.save("package-lock.json",&json!({"lockfileVersion":3,"name":"root","packages":{"node_modules/pkg":{"version":"1","license":raw}}}).to_string());
+        p.save("package-lock.json",&json!({"lockfileVersion":3,"name":"root","packages":{"":{},"node_modules/pkg":{"version":"1","license":raw}}}).to_string());
         let generated = p.json(&["generate", "."], 0);
         let c = &generated["components"][0];
         assert_eq!(c["licenses"][0]["expression"], id);
@@ -699,7 +700,9 @@ packages:
   'extra@git+ssh://secret-user:secret-pass@code.example/team/repo.git?token=secret-query#abcdef9':
     version: 4.0.0
   unexpected: {name: kept, version: 8.0.0}
-"#);
+snapshots:
+  public@2.0.0: {}
+"#); // with the snapshots every pnpm 9 file with packages has
     source_inventory(
         &p,
         "pnpm-lock.yaml",
@@ -793,11 +796,11 @@ fn source_privacy_across_readers() {
         ),
         (
             "npm-shrinkwrap.json",
-            r#"{"lockfileVersion":2,"packages":{"node_modules/one":{"version":"1","resolved":"file:/Users/FAKE/src"}}}"#,
+            r#"{"lockfileVersion":2,"packages":{"":{},"node_modules/one":{"version":"1","resolved":"file:/Users/FAKE/src"}}}"#,
         ),
         (
             "package-lock.json",
-            r#"{"lockfileVersion":3,"packages":{"node_modules/a":{"version":"1","resolved":"git+https://private.example/FAKE/git.git#abc1234"},"node_modules/b":{"version":"1","resolved":"file:C:\\Users\\FAKE"},"node_modules/c":{"version":"1","resolved":"file:./src/../FAKE"}}}"#,
+            r#"{"lockfileVersion":3,"packages":{"":{},"node_modules/a":{"version":"1","resolved":"git+https://private.example/FAKE/git.git#abc1234"},"node_modules/b":{"version":"1","resolved":"file:C:\\Users\\FAKE"},"node_modules/c":{"version":"1","resolved":"file:./src/../FAKE"}}}"#,
         ),
         (
             "pnpm-lock.yaml",
@@ -809,7 +812,7 @@ fn source_privacy_across_readers() {
         ),
         (
             "yarn.lock",
-            "__metadata: {version: 8}\none@^1:\n  version: '1'\n  resolution: 'one@https://host.example/FAKE/a.tgz'",
+            "__metadata: {version: 8}\none@^1:\n  version: '1'\n  resolution: 'one@https://host.example/FAKE/a.tgz'\nx@workspace:.:\n  resolution: 'x@workspace:.'",
         ),
         ("Cargo.lock", "[[package]]\nname='u:FAKE@host'\nversion='1'"),
         (
@@ -894,7 +897,7 @@ fn ambiguous_pnpm_names() {
 fn berry_private_resolutions() {
     let p = Project::new("berry-private");
     let mut lock = String::from(
-        "__metadata: {version: 8}\npublic@2:\n  resolution: 'public@npm:2.0.0'\n  version: 2.0.0\n",
+        "__metadata: {version: 8}\npublic@2:\n  resolution: 'public@npm:2.0.0'\n  version: 2.0.0\nx@workspace:.:\n  resolution: 'x@workspace:.'\n",
     );
     for (i, loc) in [
         "git+https://github.com/acme/repo.git#commit=1234567890abcdef1234567890abcdef12345678",
@@ -1178,7 +1181,7 @@ fn private_origins_are_not_disclosed() {
     let cases = [
         (
             "package-lock.json",
-            r#"{"lockfileVersion":3,"packages":{"packages/priv":{"name":"priv","version":"1"},"node_modules/public":{"version":"1"}}}"#,
+            r#"{"lockfileVersion":3,"packages":{"":{},"packages/priv":{"name":"priv","version":"1"},"node_modules/public":{"version":"1"}}}"#,
             "npm",
             1,
         ),
@@ -1254,7 +1257,8 @@ fn gitlab_subgroups_and_random_labels() {
 #[test]
 fn berry_patches_require_exact_registry_identity() {
     let p = Project::new("patches");
-    let mut lock = String::from("__metadata: {version: 8}\n");
+    let mut lock =
+        String::from("__metadata: {version: 8}\nx@workspace:.:\n  resolution: 'x@workspace:.'\n");
     for (i, inner) in [
         "p0@npm%3A1.2.3",
         "other@npm%3A1.2.3",
@@ -1316,9 +1320,268 @@ fn ecosystem_hint_must_not_publish_spdx_workspace_root() {
 }
 
 #[test]
+fn npm_v1_alias_is_the_real_package() {
+    // npm 11 `--lockfile-version 1` output for "strw": "npm:string-width@4.2.3"
+    let p = Project::new("v1-alias");
+    p.save("package-lock.json", r#"{"name":"app","version":"1.0.0","lockfileVersion":1,"requires":true,"dependencies":{"strw":{"version":"npm:string-width@4.2.3","resolved":"https://registry.npmjs.org/string-width/-/string-width-4.2.3.tgz","integrity":"sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g=="}}}"#);
+    let out = p.run(&["generate", "package-lock.json", "--timestamp", DATE], 0);
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let d: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(d["components"][0]["purl"], "pkg:npm/string-width@4.2.3");
+    assert_eq!(d["components"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        d["dependencies"][0]["dependsOn"][0],
+        d["components"][0]["bom-ref"]
+    );
+}
+#[test]
+fn berry_archive_url_keeps_private_registries_out_of_purls() {
+    let lock = |host: &str| {
+        format!(
+            "__metadata:\n  version: 8\n\"left-pad@npm:1.3.0\":\n  version: 1.3.0\n  resolution: \"left-pad@npm:1.3.0::__archiveUrl=https%3A%2F%2F{host}%2Fleft-pad%2F-%2Fleft-pad-1.3.0.tgz\"\n\"x@workspace:.\":\n  resolution: \"x@workspace:.\"\n"
+        )
+    };
+    let p = Project::new("berry-archive-private");
+    p.save("yarn.lock", &lock("npm.example.com"));
+    let d = p
+        .json(&["generate", "yarn.lock", "--timestamp", DATE], 0)
+        .to_string();
+    assert!(
+        !d.contains("pkg:npm/left-pad") && d.contains("non-registry"),
+        "{d}"
+    );
+    let p = Project::new("berry-archive-public");
+    p.save("yarn.lock", &lock("registry.npmjs.org"));
+    let d = p
+        .json(&["generate", "yarn.lock", "--timestamp", DATE], 0)
+        .to_string();
+    assert!(
+        d.contains("pkg:npm/left-pad@1.3.0") && !d.contains("non-registry"),
+        "{d}"
+    );
+}
+#[test]
+fn older_pnpm_lockfiles_name_the_pnpm_to_use() {
+    for v in ["5.4", "'6.0'"] {
+        let p = Project::new(&format!("pnpm-{}", v.trim_matches('\'')));
+        p.save(
+            "pnpm-lock.yaml",
+            &format!("lockfileVersion: {v}\npackages:\n  /minimatch/3.0.4: {{}}\n"),
+        );
+        let err =
+            String::from_utf8_lossy(&p.run(&["generate", "pnpm-lock.yaml"], 2).stderr).into_owned();
+        assert!(err.contains("pnpm 9 or later"), "{err}");
+    }
+}
+#[test]
+fn pnpm_registry_field_keeps_a_private_package_out_of_purls() {
+    let p = Project::new("pnpm-registry-field");
+    p.save("pnpm-lock.yaml", "lockfileVersion: '9.0'\npackages:\n  secret@1.0.0:\n    resolution: {integrity: sha512-AA, registry: 'https://npm.acme.example/'}\n  left-pad@1.3.0:\n    resolution: {integrity: sha512-AA, registry: 'https://registry.npmjs.org/'}\n");
+    let d = p
+        .json(&["generate", "pnpm-lock.yaml", "--timestamp", DATE], 0)
+        .to_string();
+    assert!(
+        !d.contains("pkg:npm/secret") && d.contains("pkg:npm/left-pad@1.3.0"),
+        "{d}"
+    );
+}
+#[test]
+fn cut_lockfiles_are_refused() {
+    for (file, text, missing) in [
+        (
+            "pnpm-lock.yaml",
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      left-pad: {specifier: 1.3.0, version: 1.3.0}\n      lodash: {specifier: 4.17.20, version: 4.17.20}\npackages:\n  left-pad@1.3.0: {}\nsnapshots:\n  left-pad@1.3.0: {}\n",
+            "lodash 4.17.20",
+        ),
+        (
+            "yarn.lock",
+            "__metadata:\n  version: 8\n\"app@workspace:.\":\n  version: 0.0.0-use.local\n  resolution: \"app@workspace:.\"\n  dependencies:\n    lodash: \"npm:4.17.20\"\n",
+            "lodash",
+        ),
+        (
+            "yarn.lock",
+            "# yarn lockfile v1\n\nbrace-expansion@^1.1.7:\n  version \"1.1.11\"\n  dependencies:\n    balanced-match \"^1.0.0\"\n",
+            "balanced-match",
+        ),
+    ] {
+        let p = Project::new(&format!("cut-{}", missing.split(' ').next().unwrap()));
+        p.save(file, text);
+        let err = String::from_utf8_lossy(&p.run(&["generate", file], 2).stderr).into_owned();
+        assert!(err.contains(missing) && err.contains("cut short"), "{err}");
+    }
+}
+#[test]
+fn cut_lockfiles_without_their_mark_or_entries_are_refused() {
+    // an SBOM claims to be complete, so bomloom refuses a cut file and names what is missing
+    for (file, text, needle) in [
+        (
+            "Cargo.lock",
+            "version = 4\n[[package]]\nname = 'app'\nversion = '0.1.0'\ndependencies = ['serde']\n",
+            "serde",
+        ),
+        (
+            "Cargo.lock",
+            "version = 4\n[[package]]\nname = 'serde'\nversion = '1.0.0'\nsource = 'registry+https://github.com/rust-lang/crates.io-index'\n",
+            "own crates",
+        ),
+        (
+            "yarn.lock",
+            "__metadata:\n  version: 6\n\"a@npm:^1.0.0\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n\"x@workspace:.\":\n  version: 0.0.0-use.local\n  resolution: \"x@workspace:.\"\n  dependencies:\n    a: ^1.0.0\n    lodash: 4.17.20\n",
+            "lodash",
+        ),
+        (
+            "yarn.lock",
+            "__metadata:\n  version: 8\n\"a@npm:^1.0.0\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n",
+            "workspace",
+        ),
+        (
+            "pnpm-lock.yaml",
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      a: {specifier: ^1.0.0, version: 1.0.0}\npackages:\n  a@1.0.0: {}\n",
+            "snapshots",
+        ),
+        (
+            "pnpm-lock.yaml",
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      a: {specifier: ^1.0.0, version: 1.0.0}\npackages:\n  a@1.0.0: {}\nsnapshots:\n  a@1.0.0:\n    dependencies:\n      lodash: 4.17.20\n",
+            "lodash 4.17.20",
+        ),
+    ] {
+        let p = Project::new(&format!("cut-{}-{needle}", file.replace('.', "-")).replace(' ', "-"));
+        p.save(file, text);
+        let err = String::from_utf8_lossy(&p.run(&["generate", file], 2).stderr).into_owned();
+        assert!(err.contains(needle) && err.contains("cut short"), "{err}");
+    }
+}
+#[test]
+fn online_doctor_reads_addresses_as_real_tools_write_them() {
+    // Syft writes the crates.io index and the package.json repository as the download
+    // address; they prove no private registry. npm.pkg.github.com and a second private address do.
+    let p = Project::new("doctor-addresses");
+    let row = |name: &str, purl: &str, urls: &[&str]| json!({"type":"library","bom-ref":name,"name":name,"version":"1.0.0","purl":purl,"externalReferences":urls.iter().map(|u| json!({"type":"distribution","url":u})).collect::<Vec<_>>()});
+    let doc = json!({"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[
+        row("crate", "pkg:cargo/crate@1.0.0", &["https://github.com/rust-lang/crates.io-index"]),
+        row("installed", "pkg:npm/installed@1.0.0", &["git@github.com:o/installed.git"]),
+        row("ghpkg", "pkg:npm/ghpkg@1.0.0", &["https://npm.pkg.github.com/download/ghpkg/1.0.0/abc"]),
+        row("second", "pkg:npm/second@1.0.0", &["https://registry.npmjs.org/second/-/second-1.0.0.tgz", "https://npm.acme.example/second.tgz"]),
+        json!({"type":"library","bom-ref":"stdlib","name":"stdlib","version":"go1.27.5","purl":"pkg:golang/stdlib@1.27.5"}),
+    ]});
+    p.save("bom.json", &doc.to_string());
+    // a dry run that has packages to offer asks first and ends with 2
+    let s = clean_output(p.run(&["doctor", "bom.json", "--dry-run", "--online"], 2));
+    assert!(
+        s.contains("pkg:cargo/crate@1.0.0 ->")
+            && s.contains("pkg:npm/installed@1.0.0 ->")
+            && s.contains("pkg:golang/stdlib@1.27.5 ->")
+            && !s.contains("ghpkg@1.0.0")
+            && !s.contains("second@1.0.0"),
+        "{s}"
+    );
+}
+#[test]
+fn online_doctor_skips_registries_on_source_hosts() {
+    // GitLab and Codeberg serve package registries on the same host
+    let p = Project::new("doctor-source-hosts");
+    let row = |name: &str, url: &str| json!({"type":"library","bom-ref":name,"name":name,"version":"1.0.0","purl":format!("pkg:npm/{name}@1.0.0"),"externalReferences":[{"type":"distribution","url":url}]});
+    let doc = json!({"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[
+        row("repo", "https://gitlab.com/acme/repo.git"),
+        row("glproj", "https://gitlab.com/api/v4/projects/42/packages/npm/glproj/-/glproj-1.0.0.tgz"),
+        row("cbpkg", "https://codeberg.org/api/packages/acme/npm/cbpkg/-/1.0.0/cbpkg-1.0.0.tgz"),
+    ]});
+    p.save("bom.json", &doc.to_string());
+    let s = clean_output(p.run(&["doctor", "bom.json", "--dry-run", "--online"], 2));
+    assert!(
+        s.contains("pkg:npm/repo@1.0.0 ->")
+            && !s.contains("glproj@1.0.0")
+            && !s.contains("cbpkg@1.0.0"),
+        "{s}"
+    );
+}
+#[test]
+fn package_lock_without_an_entry_is_refused() {
+    // as the other lockfiles, since an SBOM claims to be complete
+    for (text, needle) in [
+        (
+            r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"lodash":"4.17.20"}}}}"#,
+            "lodash",
+        ),
+        (
+            r#"{"lockfileVersion":1,"dependencies":{"a":{"version":"1.0.0","requires":{"b":"1"}}}}"#,
+            "requires b",
+        ),
+        (
+            r#"{"lockfileVersion":3,"packages":{"node_modules/a":{"version":"1.0.0"}}}"#,
+            "project itself",
+        ),
+    ] {
+        let p = Project::new(&format!("npm-cut-{}", needle.replace(' ', "-")));
+        p.save("package-lock.json", text);
+        let err = String::from_utf8_lossy(&p.run(&["generate", "package-lock.json"], 2).stderr)
+            .into_owned();
+        assert!(err.contains(needle), "{err}");
+    }
+}
+#[test]
+fn private_addresses_hold_everywhere() {
+    // a package-lock name with a private address in one place has no public purl where it has none
+    let p = Project::new("npm-private-everywhere");
+    p.save("package-lock.json", r#"{"name":"x","version":"1.0.0","lockfileVersion":3,"packages":{"":{},"node_modules/@acme/s":{"version":"1.0.0","resolved":"https://npm.acme.example/s-1.0.0.tgz"},"node_modules/a/node_modules/@acme/s":{"version":"1.0.0"},"node_modules/a":{"version":"1.0.0"}}}"#);
+    let d = p
+        .json(&["generate", "package-lock.json", "--timestamp", DATE], 0)
+        .to_string();
+    assert!(!d.contains("pkg:npm/%40acme/s"), "{d}");
+    // an empty archive address is still an address
+    let p = Project::new("berry-empty-archive");
+    p.save("yarn.lock", "__metadata:\n  version: 8\n\"s@npm:1.0.0\":\n  version: 1.0.0\n  resolution: \"s@npm:1.0.0::__archiveUrl=\"\n\"x@workspace:.\":\n  resolution: \"x@workspace:.\"\n");
+    let d = p
+        .json(&["generate", "yarn.lock", "--timestamp", DATE], 0)
+        .to_string();
+    assert!(!d.contains("pkg:npm/s@"), "{d}");
+    // doctor --online does not offer an SBOM component whose download address is private
+    let p = Project::new("sbom-private-download");
+    p.save("bom.json", r#"{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[{"type":"library","bom-ref":"a","name":"@acme/secret","version":"1.0.0","purl":"pkg:npm/%40acme/secret@1.0.0","externalReferences":[{"type":"distribution","url":"https://npm.acme.example/s.tgz"}]}]}"#);
+    let s = clean_output(p.run(
+        &[
+            "doctor",
+            "bom.json",
+            "--dry-run",
+            "--online",
+            "--ecosystem",
+            "npm",
+        ],
+        0,
+    ));
+    assert!(
+        s.contains("No eligible packages") && !s.contains("secret@1.0.0"),
+        "{s}"
+    );
+}
+#[test]
+fn online_doctor_skips_a_version_that_disagrees_with_its_purl() {
+    let p = Project::new("version-mismatch");
+    p.save("bom.json", r#"{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[{"type":"library","bom-ref":"a","name":"lodash","version":"4.17.20","purl":"pkg:npm/lodash@4.17.21"}]}"#);
+    let s = clean_output(p.run(
+        &[
+            "doctor",
+            "bom.json",
+            "--dry-run",
+            "--online",
+            "--ecosystem",
+            "npm",
+        ],
+        0,
+    ));
+    assert!(
+        s.contains("No eligible packages") && !s.contains("lodash@4.17.21"),
+        "{s}"
+    );
+}
+#[test]
 fn wrapped_patch_does_not_inherit_lock_integrity() {
     let p = Project::new("patch-integrity");
-    p.save("yarn.lock","__metadata: {version: 8}\none@^1:\n  version: 1.0.0\n  resolution: 'one@patch:one@npm%3A1.0.0#./ABC.patch'\n  integrity: 'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='");
+    p.save("yarn.lock","__metadata: {version: 8}\none@^1:\n  version: 1.0.0\n  resolution: 'one@patch:one@npm%3A1.0.0#./ABC.patch'\n  integrity: 'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='\nx@workspace:.:\n  resolution: 'x@workspace:.'");
     for fmt in ["cyclonedx", "spdx"] {
         let doc = p.json(&["generate", ".", "--format", fmt], 0).to_string();
         assert!(

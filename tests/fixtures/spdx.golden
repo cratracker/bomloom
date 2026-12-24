@@ -3,14 +3,14 @@
   "creationInfo": {
     "created": "2026-12-23T00:00:00Z",
     "creators": [
-      "Tool: bomloom-0.1.1"
+      "Tool: bomloom-0.1.2"
     ]
   },
   "dataLicense": "CC0-1.0",
   "documentDescribes": [
     "SPDXRef-0"
   ],
-  "documentNamespace": "https://spdx.org/spdxdocs/bomloom-07c5224b5d0c7124579dbecc08e9b4c29eb4a144d4cf3a6066e94e0d07e74c11",
+  "documentNamespace": "https://spdx.org/spdxdocs/bomloom-964ea503921b5eec8dd74045002a5e3500b2b457e372b80fde68b61b44f5b6bf",
   "name": "loom",
   "packages": [
     {

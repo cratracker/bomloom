@@ -101,6 +101,116 @@ impl Output<'_> {
     }
 }
 
+/// Whether an SBOM download address proves no private registry: a public registry, another public
+/// address of the ecosystem, or a public source host (the same table as PUBLIC_ADDRESSES and
+/// SOURCE_HOSTS in packages/core/src/classify.ts, with their sources). Syft writes the crates.io index
+/// (github.com/rust-lang/crates.io-index) and the package.json `repository` here. `npm.pkg.github.com`
+/// is a different host and stays private. On a source host only a repository address, or a release
+/// or archive file of one, is neutral: GitLab and Codeberg serve their package registries on the
+/// same host (`/api/v4/.../packages/npm`, `/api/packages/...`), so any other path there is private.
+fn public_address(eco: &str, address: &str) -> bool {
+    let Some((host, path, query)) = address_parts(address) else {
+        return false;
+    };
+    let ecosystem: &[&str] = match eco {
+        // registries; npm package pages (docs.npmjs.com)
+        "npm" => &[
+            "registry.npmjs.org",
+            "registry.yarnpkg.com",
+            "www.npmjs.com",
+        ],
+        // registries; the old PyPI host (warehouse.pypa.io)
+        "pypi" => &["pypi.org", "files.pythonhosted.org", "pypi.python.org"],
+        // registries; the sparse index and documentation (doc.rust-lang.org/cargo, docs.rs)
+        "cargo" => &[
+            "crates.io",
+            "static.crates.io",
+            "index.crates.io",
+            "docs.rs",
+        ],
+        // proxy; checksum database, package pages, the Go project (go.dev/ref/mod)
+        "golang" => &[
+            "proxy.golang.org",
+            "sum.golang.org",
+            "pkg.go.dev",
+            "go.googlesource.com",
+            "golang.org",
+            "go.dev",
+        ],
+        _ => &[],
+    };
+    ecosystem.contains(&host.as_str())
+        || (["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"].contains(&host.as_str())
+            && !query
+            && repository_address(&host, path))
+}
+
+/// The host, path and whether there is a query, of a URL or of `git@host:path`.
+fn address_parts(a: &str) -> Option<(String, &str, bool)> {
+    let (authority, rest) = match a.split_once("://") {
+        Some((_, rest)) => {
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            (&rest[..end], &rest[end..])
+        }
+        None => a.split_once(':')?,
+    };
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host.split(':').next().unwrap_or(host);
+    if host.is_empty() || host.contains(char::is_whitespace) {
+        return None;
+    }
+    let before_fragment = rest.split('#').next().unwrap_or("");
+    let (path, query) = match before_fragment.split_once('?') {
+        Some((p, _)) => (p, true),
+        None => (before_fragment, false),
+    };
+    Some((host.to_ascii_lowercase(), path, query))
+}
+
+/// A repository (`/owner/repo`, `/owner/repo.git`, GitLab `/group/sub/repo`) or a release or archive
+/// file of one; the same rule as isRepositoryAddress in packages/core/src/classify.ts.
+fn repository_address(host: &str, path: &str) -> bool {
+    let s: Vec<&str> = path.split('/').filter(|x| !x.is_empty()).collect();
+    let (owner, kind, next) = (
+        s.first().copied().unwrap_or(""),
+        s.get(2).copied().unwrap_or(""),
+        s.get(3).copied().unwrap_or(""),
+    );
+    if s.len() < 2
+        || matches!(
+            owner.to_ascii_lowercase().as_str(),
+            "api"
+                | "-"
+                | "v2"
+                | "orgs"
+                | "users"
+                | "download"
+                | "downloads"
+                | "packages"
+                | "raw"
+                | "settings"
+        )
+    {
+        return false;
+    }
+    if host == "gitlab.com" {
+        return match s.iter().position(|x| *x == "-") {
+            None => true,
+            Some(dash) => {
+                dash >= 2 && matches!(s.get(dash + 1).copied(), Some("archive" | "releases"))
+            }
+        };
+    }
+    if s.len() == 2 {
+        return true;
+    }
+    if host == "bitbucket.org" {
+        return matches!(kind, "get" | "downloads") && s.len() > 3;
+    }
+    (matches!(kind, "archive" | "tarball" | "zipball") && s.len() > 3)
+        || (kind == "releases" && next == "download" && s.len() > 5)
+}
+
 pub fn enrich<T: Into<Answer>>(
     d: &mut Value,
     sp: bool,
@@ -115,10 +225,46 @@ pub fn enrich<T: Into<Answer>>(
     let mut omitted = 0;
     for (i, c) in list(&d[field]).iter().enumerate() {
         let u = url(c, sp);
+        // a component whose version and package URL disagree would be looked up as the purl's version
+        // and shown as the other: skipped, not guessed
+        let shown = text(&c[if sp { "versionInfo" } else { "version" }]);
+        let named = u
+            .split(['?', '#'])
+            .next()
+            .and_then(|p| p.rsplit_once('@'))
+            .map(|(_, v)| crate::privacy::decode(v));
+        // a download address on a host that is not a public registry of the ecosystem (`npm sbom` writes
+        // the private registry here): its name is not offered for lookup. Absent and NOASSERTION change nothing
+        // every address counts, not only the first
+        let addresses: Vec<&str> = if sp {
+            vec![text(&c["downloadLocation"])]
+        } else {
+            list(&c["externalReferences"])
+                .iter()
+                .filter(|r| r["type"] == "distribution")
+                .map(|r| text(&r["url"]))
+                .collect()
+        };
+        let eco = u
+            .strip_prefix("pkg:")
+            .and_then(|s| s.split_once('/'))
+            .map_or("", |(e, _)| e);
+        let private = addresses
+            .iter()
+            .any(|a| !matches!(*a, "" | "NOASSERTION" | "NONE") && !public_address(eco, a));
+        // a Go version is written `go1.27.5` for the standard library (Syft), `v1.2.3` for modules
+        let bare = |v: &str| {
+            let v = v.strip_prefix("go").unwrap_or(v);
+            v.trim_start_matches('v').to_string()
+        };
+        let disagree =
+            private || named.is_some_and(|v| !shown.is_empty() && bare(&v) != bare(shown));
         if render::non_registry(c, sp) {
             omitted += 1;
         } else if filters.excludes(u) {
             excluded += 1;
+        } else if disagree {
+            omitted += 1;
         } else if let Some(job) = plan(u) {
             jobs.push((i, job));
         } else {

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.2
+
+Upgrade if your lockfiles contain private packages, or if you use `doctor --online` on SBOMs that do.
+
+### Security
+
+- 0.1.1 wrote a public `pkg:npm/` package URL for some private packages: a pnpm package with a private `resolution.registry`, a Yarn Berry package with a private or empty `__archiveUrl`, and a package-lock entry without an address when another copy of the package names a private one. They are non-registry entries now. Regenerate SBOMs that contain such packages.
+- `doctor --online` no longer offers to look up a component whose download address (CycloneDX `distribution`, SPDX `downloadLocation`) names a private registry. Only public registries, other public addresses of an ecosystem, and repository or release addresses on github.com, gitlab.com, bitbucket.org and codeberg.org count as public.
+
+### Fixed
+
+- `generate` refuses a lockfile that was cut short or merged badly and names what is missing. This covers package-lock.json, pnpm, Yarn and Cargo.lock. 0.1.1 wrote a short SBOM and exited 0. A Yarn 1 file does not list the project's own dependencies, so some cuts cannot be seen.
+- npm lockfile v1 aliases (`"strw": "npm:string-width@4.2.3"`) are written as the real package. 0.1.1 left it out.
+- `doctor --online` skips a component whose version and package URL disagree. A Go version with a `go` prefix agrees.
+- A pnpm lockfile older than version 9 is refused with the command that updates it.
+
 ## 0.1.1
 
 ### Fixed

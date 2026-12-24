@@ -1,12 +1,14 @@
 # Bomloom
 
-Generate a software bill of materials (SBOM) from a release checkout, find missing evidence and preview repairs before writing a new file. Made by [CRA Tracker](https://cratracker.com/?ref=bomloom). Apache-2.0. No account required.
+Build an SBOM from a release checkout. See which packages lack versions or identifiers, then preview changes before saving a new file. Made by [CRA Tracker](https://cratracker.com/?ref=bomloom). Apache-2.0. No account required.
 
 ```sh
 bomloom generate . --name Atlas --version 2.4.0 -o release.cdx.json
 bomloom check release.cdx.json --fail-below 80
 bomloom doctor release.cdx.json --dry-run
 ```
+
+The 80 in this example is a threshold for data quality. The score measures fields and relationships in this file, as [How the score works](#how-the-score-works) explains.
 
 All three commands run locally. Only `doctor --online` sends package identifiers to public data sources. Review the inventory before sharing it. Lockfiles can contain private names, development dependencies and versions that never ship.
 
@@ -24,7 +26,7 @@ The installers in the checkout select Linux or macOS on x86_64 or arm64, or Wind
 A terminal session shows a short introduction on stderr.
 
 ```text
-Bomloom 0.1.1 by CRA Tracker
+Bomloom 0.1.2 by CRA Tracker
 https://cratracker.com/?ref=bomloom
 https://cratracker.com/cra/sbom?ref=bomloom
 ```

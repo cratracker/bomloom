@@ -27,7 +27,14 @@ pub(super) fn groups(p: &mut Project, from: &str, e: &Value) -> Result<()> {
 }
 fn nested(p: &mut Project, src: &str, deps: &Value) -> Result<()> {
     for (n, e) in map(deps) {
-        let key = p.add("npm", n, text(&e["version"]), e)?;
+        // npm v1 writes an alias ("strw": "npm:string-width@4.2.3") into the version: the package is the real one
+        let raw = text(&e["version"]);
+        let alias = raw.strip_prefix("npm:").and_then(|r| split(r).ok());
+        let (real, v) = alias.unwrap_or((n.as_str(), raw));
+        let key = p.add("npm", real, v, e)?;
+        if alias.is_some() {
+            p.alias(&format!("{n}@{raw}"), &key)?;
+        }
         let dev = e["dev"] == true;
         p.dep(src, n, &format!("{n}@{}", text(&e["version"])), dev)?;
         for (dep, spec) in map(&e["requires"]) {
@@ -37,17 +44,99 @@ fn nested(p: &mut Project, src: &str, deps: &Value) -> Result<()> {
     }
     Ok(())
 }
+/// package-lock v1: each `requires` name must be found in the entry's own nested dependencies or in a
+/// level above (Node's lookup).
+fn requires_listed<'a>(deps: &'a Value, above: &[&'a Value], depth: usize) -> Result<()> {
+    if depth > 64 {
+        return Err("npm dependencies nested too deeply".into());
+    }
+    let mut chain = vec![deps];
+    chain.extend_from_slice(above);
+    for (name, e) in map(deps) {
+        for (dep, _) in map(&e["requires"]) {
+            if !e["dependencies"][dep.as_str()].is_object()
+                && !chain.iter().any(|l| l[dep.as_str()].is_object())
+            {
+                return Err(format!(
+                    "{name} requires {dep}, but the package-lock.json does not list it; the file may be damaged"
+                ));
+            }
+        }
+        if e["dependencies"].is_object() {
+            requires_listed(&e["dependencies"], &chain, depth + 1)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn npm(p: &mut Project, v: &Value) -> Result<()> {
     let a = &v["packages"];
     p.root.name = choose(&[&a[""]["name"], &v["name"]]).into();
     p.root.version = choose(&[&a[""]["version"], &v["version"]]).into();
+    // an SBOM claims to be complete, so a package-lock with a dependency that has no
+    // entry, or a v2/v3 file without the project's own entry "", is refused
     if v["lockfileVersion"] == 1 {
+        requires_listed(&v["dependencies"], &[], 0)?;
         return nested(p, "", &v["dependencies"]);
     }
     if !matches!(v["lockfileVersion"].as_u64(), Some(2 | 3)) || !a.is_object() {
         return Err("expected npm lock v1-v3".into());
     }
+    if !a[""].is_object() && map(a).any(|(path, _)| path.contains("node_modules/")) {
+        return Err("the package-lock.json has no entry of the project itself (\"\"); the file may be damaged".into());
+    }
+    for (path, e) in map(a) {
+        if e["link"] == true {
+            continue;
+        }
+        let own = !path.contains("node_modules/");
+        for group in ["dependencies", "devDependencies"] {
+            if group == "devDependencies" && !own {
+                continue;
+            }
+            for (dep, _) in map(&e[group]) {
+                let mut base = path.as_str();
+                let found = loop {
+                    let at = if base.is_empty() {
+                        format!("node_modules/{dep}")
+                    } else {
+                        format!("{base}/node_modules/{dep}")
+                    };
+                    if a[at.as_str()].is_object() {
+                        break true;
+                    }
+                    if base.is_empty() {
+                        break false;
+                    }
+                    base = base.rsplit_once("/node_modules/").map_or("", |(b, _)| b);
+                };
+                if !found {
+                    let who = if path.is_empty() {
+                        "the project"
+                    } else {
+                        path.as_str()
+                    };
+                    return Err(format!(
+                        "{who} depends on {dep}, but the package-lock.json does not list it; the file may be damaged"
+                    ));
+                }
+            }
+        }
+    }
     let mut paths = BTreeMap::new();
+    let private: BTreeMap<&str, &str> = map(a)
+        .filter(|(path, _)| path.contains("node_modules/"))
+        .filter_map(|(path, e)| {
+            let r = text(&e["resolved"]);
+            let n = if text(&e["name"]).is_empty() {
+                path.rsplit("node_modules/").next().unwrap_or(path)
+            } else {
+                text(&e["name"])
+            };
+            (r.contains("://") && !r.starts_with("git") && !source::public_tarball(r))
+                .then_some((n, r))
+        })
+        .collect();
     for (path, e) in map(a) {
         if path.len() > 2048 || !e.is_object() {
             return Err("invalid npm package entry".into());
@@ -73,7 +162,16 @@ pub(super) fn npm(p: &mut Project, v: &Value) -> Result<()> {
             text(&e["name"])
         };
         let url = if path.split('/').any(|part| part == "node_modules") {
-            p.add("npm", n, text(&e["version"]), e)?
+            // npm may leave out `resolved` on one copy of a package and write a private address on
+            // another: a name with a private address anywhere in the file is private everywhere in it
+            match private.get(n) {
+                Some(addr) if text(&e["resolved"]).is_empty() => {
+                    let mut row = e.clone();
+                    row["resolved"] = json!(addr);
+                    p.add("npm", n, text(&e["version"]), &row)?
+                }
+                _ => p.add("npm", n, text(&e["version"]), e)?,
+            }
         } else {
             p.sourced("npm", n, text(&e["version"]), e, &format!("file:{path}"))?
         };
@@ -178,7 +276,7 @@ pub(super) fn pnpm(p: &mut Project, s: &str) -> Result<()> {
         }
     };
     if !text(&d["lockfileVersion"]).starts_with("9.") {
-        return Err("expected pnpm v9".into());
+        return Err("expected pnpm lockfileVersion 9.0; run `pnpm install --lockfile-only` with pnpm 9 or later (pnpm 9 to 12 write 9.0) and use the new pnpm-lock.yaml".into());
     }
     if d.get("packages").is_some_and(|v| !v.is_object()) {
         return Err("invalid pnpm packages".into());
@@ -190,9 +288,66 @@ pub(super) fn pnpm(p: &mut Project, s: &str) -> Result<()> {
         groups(p, &url, e)?;
     }
     for (_, e) in map(&d["importers"]) {
+        // YAML cut at a line break still parses and the projects come first: every registry version a
+        // project points at must be listed, or the file is refused
+        for group in GROUPS {
+            for (n, item) in map(&e[group]) {
+                let spec = text(&item["specifier"]);
+                let v = choose(&[item, &item["version"]]);
+                let v = v.split('(').next().unwrap_or("");
+                let registry_spec = ![
+                    "file:",
+                    "link:",
+                    "workspace:",
+                    "portal:",
+                    "git",
+                    "github:",
+                    "gitlab:",
+                    "bitbucket:",
+                    "http:",
+                    "https:",
+                ]
+                .iter()
+                .any(|x| spec.starts_with(x));
+                if registry_spec
+                    && v.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                    && !d["packages"][format!("{n}@{v}").as_str()].is_object()
+                {
+                    return Err(format!(
+                        "the project depends on {n} {v}, but the pnpm lockfile does not list that package; the file may have been cut short"
+                    ));
+                }
+            }
+        }
         groups(p, "", e)?
     }
+    // the dependencies of each package are in `snapshots`, after the packages: a project with packages
+    // and no snapshots was cut, and every registry version a snapshot points at must be listed
+    if d.get("importers").is_some()
+        && map(&d["packages"]).next().is_some()
+        && d.get("snapshots").is_none()
+    {
+        return Err("the pnpm lockfile's packages are not followed by their snapshots; the file may have been cut short".into());
+    }
     for (k, e) in map(&d["snapshots"]) {
+        for (n, r) in map(&e["dependencies"]) {
+            let r = text(r);
+            let target = if r.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                Some((n.as_str(), r))
+            } else {
+                split(r)
+                    .ok()
+                    .filter(|(_, v)| v.as_bytes().first().is_some_and(u8::is_ascii_digit))
+            };
+            if let Some((name, v)) = target {
+                let v = v.split('(').next().unwrap_or("");
+                if !d["packages"][format!("{name}@{v}").as_str()].is_object() {
+                    return Err(format!(
+                        "{k} depends on {name} {v}, but the pnpm lockfile does not list that package; the file may have been cut short"
+                    ));
+                }
+            }
+        }
         let key = k.split('(').next().unwrap_or("");
         if let Some(Some(src)) = p.selectors.get(key).cloned() {
             groups(p, &src, e)?
@@ -203,6 +358,29 @@ pub(super) fn pnpm(p: &mut Project, s: &str) -> Result<()> {
 pub(super) fn yarn(p: &mut Project, s: &str) -> Result<()> {
     if s.lines().any(|l| l.starts_with("__metadata:")) {
         let d = yaml_one(s)?;
+        // a cut file keeps the entries before the cut: every registry dependency must have an entry (by
+        // name, since `resolutions` remap descriptors)
+        let names: BTreeSet<&str> = map(&d)
+            .flat_map(|(k, _)| k.split(", "))
+            .map(|k| split(k).map_or(k, |(n, _)| n))
+            .collect();
+        // the project's own entry (`name@workspace:.`) sorts among the packages: a cut can lose it
+        if map(&d).any(|(k, _)| k != "__metadata")
+            && !map(&d).any(|(_, e)| text(&e["resolution"]).ends_with("@workspace:."))
+        {
+            return Err("the yarn.lock has no entry of the project itself (name@workspace:.); the file may have been cut short".into());
+        }
+        // any range (Yarn 2 and 3 write `^1.0.0`, Yarn 4 `npm:^1.0.0`); optional ones aside
+        for (_, e) in map(&d) {
+            for (dep, _) in map(&e["dependencies"]) {
+                let optional = &e["dependenciesMeta"][dep.as_str()]["optional"];
+                if *optional != true && *optional != "true" && !names.contains(dep.as_str()) {
+                    return Err(format!(
+                        "an entry depends on {dep}, but the yarn.lock does not list it; the file may have been cut short"
+                    ));
+                }
+            }
+        }
         for (k, e) in map(&d) {
             if k == "__metadata" {
                 continue;
@@ -221,7 +399,22 @@ pub(super) fn yarn(p: &mut Project, s: &str) -> Result<()> {
             }
             let ver = text(&e["version"]);
             let patched = source::patch(n, loc, ver);
-            let url = if loc.starts_with("npm:") || patched {
+            // `::__archiveUrl=<url>`: Yarn binds the tarball when it is off the default registry path.
+            // A private registry must not become a public package URL.
+            let archive = loc
+                .split_once("::")
+                .and_then(|(_, q)| q.split('&').find_map(|kv| kv.strip_prefix("__archiveUrl=")));
+            let url = if let (Some(a), true, false) = (archive, loc.starts_with("npm:"), patched) {
+                let mut row = e.clone();
+                // an empty address is still one the file gives: not the public registry
+                let url = crate::privacy::decode(a);
+                row["resolved"] = json!(if url.is_empty() {
+                    "(empty)"
+                } else {
+                    url.as_ref()
+                });
+                p.add("npm", n, ver, &row)?
+            } else if loc.starts_with("npm:") || patched {
                 p.add("npm", n, ver, e)?
             } else {
                 source::add(p, n, loc, ver, true, e)?
@@ -248,6 +441,8 @@ pub(super) fn yarn(p: &mut Project, s: &str) -> Result<()> {
         .lines()
         .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
         .peekable();
+    let mut names = BTreeSet::new();
+    let mut wanted = vec![];
     while let Some(header) = lines.next() {
         let keys = header.strip_suffix(':').ok_or("invalid yarn entry")?;
         let mut row = json!({});
@@ -289,9 +484,20 @@ pub(super) fn yarn(p: &mut Project, s: &str) -> Result<()> {
             }
             p.alias(key, &url)?;
         }
+        for key in keys.split(", ") {
+            let key = key.trim_matches('"');
+            names.insert(split(key).map_or(key, |(n, _)| n));
+        }
         for (n, v) in deps {
+            wanted.push(n);
             p.dep(&url, n, &format!("{n}@{v}"), false)?
         }
+    }
+    // a cut file keeps the entries before the cut: every dependency of an entry must have one
+    if let Some(dep) = wanted.iter().find(|d| !names.contains(*d)) {
+        return Err(format!(
+            "a package depends on {dep}, but the yarn.lock does not list it; the file may have been cut short"
+        ));
     }
     Ok(())
 }

@@ -78,7 +78,17 @@ fn local(raw: &str, src: &mut Source) {
     }
 }
 
-fn public_tarball(raw: &str) -> bool {
+fn public_registry(raw: &str) -> bool {
+    raw.split_once("://").is_some_and(|(scheme, rest)| {
+        matches!(scheme, "http" | "https")
+            && matches!(
+                rest.split('/').next(),
+                Some("registry.npmjs.org" | "registry.yarnpkg.com")
+            )
+    })
+}
+
+pub(super) fn public_tarball(raw: &str) -> bool {
     let Some((scheme, rest)) = raw.split_once("://") else {
         return false;
     };
@@ -219,7 +229,15 @@ pub(super) fn add(
     e: &Value,
 ) -> Result<String> {
     let r = &e["resolution"];
-    let download = choose(&[&e["resolved"], &r["tarball"]]);
+    // pnpm writes `registry` when a package comes from a registry other than the configured one: a
+    // private one is a non-registry source like a private tarball
+    let private_registry =
+        !text(&r["registry"]).is_empty() && !public_registry(text(&r["registry"]));
+    let download = if private_registry {
+        text(&r["registry"])
+    } else {
+        choose(&[&e["resolved"], &r["tarball"]])
+    };
     let repo = text(&r["repo"]);
     let path = text(&r["directory"]);
     let direct = bare || (!locator.is_empty() && !version(locator));
@@ -234,6 +252,7 @@ pub(super) fn add(
         || !text(&r["commit"]).is_empty()
         || !repo.is_empty()
         || !path.is_empty()
+        || private_registry
         || (!download.is_empty() && !public_tarball(download));
     if !external {
         return p.insert("npm", n, locator, e, None);

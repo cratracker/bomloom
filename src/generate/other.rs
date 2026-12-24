@@ -1,6 +1,34 @@
 use super::*;
 pub(super) fn cargo(p: &mut Project, d: &Value, m: &Value) -> Result<()> {
     let root = text(&m["package"]["name"]);
+    // A complete Cargo.lock lists the project's own crates (no source) and every package a package
+    // depends on. Packages sort by name, so a cut loses some; an SBOM claims to be complete, so a cut
+    // file is refused and the first missing package named
+    let rows = list(&d["package"]);
+    if !rows.is_empty() && rows.iter().all(|r| r.get("source").is_some()) {
+        return Err("the Cargo.lock lists none of the project's own crates; the file may have been cut short".into());
+    }
+    let pairs: std::collections::BTreeSet<(&str, &str)> = rows
+        .iter()
+        .map(|r| (text(&r["name"]), text(&r["version"])))
+        .collect();
+    let names: std::collections::BTreeSet<&str> = pairs.iter().map(|(n, _)| *n).collect();
+    for row in rows {
+        for item in list(&row["dependencies"]) {
+            let mut pieces = text(item).split_whitespace();
+            let dep = pieces.next().unwrap_or("");
+            let found = match pieces.next() {
+                Some(v) => pairs.contains(&(dep, v)),
+                None => names.contains(dep),
+            };
+            if !found {
+                return Err(format!(
+                    "{} depends on {dep}, but the Cargo.lock does not list it; the file may have been cut short",
+                    text(&row["name"])
+                ));
+            }
+        }
+    }
     for row in list(&d["package"]) {
         let n = text(&row["name"]);
         let v = text(&row["version"]);
