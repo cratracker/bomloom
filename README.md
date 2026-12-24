@@ -165,7 +165,7 @@ Successful responses can be cached for 24 hours in `~/.bomloom-cache`. On Unix t
 
 ## GitHub Action
 
-Pin the action to a reviewed full commit SHA and replace both placeholders below. By default it downloads the v0.1.1 release archive and checks it against the checksums committed in action.yml. For the 0.1.1 changes, set `build-from-source: 'true'` to build with the pinned toolchain and Cargo.lock in an isolated temporary directory. That build runs with a clean environment, but dependency build scripts still have the runner account's file and network access. Analysis is offline.
+Pin the action to a reviewed full commit SHA and replace both placeholders below. By default it downloads the v0.1.2 release archive and checks it against the checksums committed in action.yml. For the 0.1.1 changes, set `build-from-source: 'true'` to build with the pinned toolchain and Cargo.lock in an isolated temporary directory. That build runs with a clean environment, but dependency build scripts still have the runner account's file and network access. Analysis is offline.
 
 ```yaml
 permissions:

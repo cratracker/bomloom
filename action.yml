@@ -36,15 +36,15 @@ runs:
         MIN_SCORE: ${{ inputs.fail-below }}
         FIXED_DATE: ${{ inputs.timestamp }}
         BUILD: ${{ inputs.build-from-source }}
-        BOMLOOM_VERSION: v0.1.1
-        # Checksums of v0.1.1, verified against its attestations. No floating downloads.
+        BOMLOOM_VERSION: v0.1.2
+        # Checksums of v0.1.2, verified against its attestations. No floating downloads.
         BOMLOOM_PINNED_SUMS: |
-          1b1efe08a43fda61b21c4128433aa3df2981e7f4d63ce61a597ee95c9024513d  bomloom-aarch64-apple-darwin.tar.gz
-          49f2458640af91b657152576a30f07a764d536c70d475f9fb77135816d7c11a7  bomloom-aarch64-unknown-linux-musl.tar.gz
-          fd6775df170c312ebe67f97b4d3e920e7e8f1646e7e8a2566f1fadbbd6540df2  bomloom-x86_64-apple-darwin.tar.gz
-          644089185a15759e3493b0c3f059db71334984af9bf9b43187adeae3d4c9a6ed  bomloom-x86_64-unknown-linux-musl.tar.gz
-          9395e11b7c0a4fd7ebc4afd5e208951a377776be5e59f0e95371215f35b87f7e  bomloom-x86_64-pc-windows-msvc.zip
-          cce88d291ce7689466df4c11b17f8d24e35266c4981e58b8d2749445814b6764  bomloom-release.cdx.json
+          236df383203bdc37227ce7ef7642b63ff5e3150c6a9f8b84d7895c2ea9a62070  bomloom-aarch64-apple-darwin.tar.gz
+          3dd5fc11b04b275b4828575ada02bd0a50065e098efda6800a09e885fe4cb1ec  bomloom-aarch64-unknown-linux-musl.tar.gz
+          6fd8be70ddb011cd9dc2a08d75d673be84bfcf60d52bde2889881186bd934fa4  bomloom-x86_64-apple-darwin.tar.gz
+          e41471ff4ded54c3c0444b718547e90a44555e0c4cf1efd1cd9c275bea8bb7b9  bomloom-x86_64-unknown-linux-musl.tar.gz
+          5a3862322fd403312f4a1fe1b634fd621441c18f96d93afd2ed38e181a10c95a  bomloom-x86_64-pc-windows-msvc.zip
+          6df8ff4bca34b3e07cfad7b0dc80f3b9af4d45fad5294974ea0e37e49c238f1e  bomloom-release.cdx.json
       run: |
         set -euo pipefail
         work=$(mktemp -d "$RUNNER_TEMP/bomloom.XXXXXXXX")
